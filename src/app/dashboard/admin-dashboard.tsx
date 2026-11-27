@@ -8,12 +8,19 @@ import { Button } from '@/components/ui/button';
 import Link from 'next/link';
 import { Badge } from '@/components/ui/badge';
 import { format, startOfDay } from 'date-fns';
+import { syncMonthlyLeaveAccrual, roundLeaveValue } from '@/lib/leave-balance';
 
 type Operator = {
     id: string;
     username: string;
     firstName: string;
     lastName: string;
+    ferieBalance?: number;
+    ferieMonthlyAccrual?: number;
+    lastFerieAccrualMonth?: string;
+    permessiBalance?: number;
+    permessiMonthlyAccrual?: number;
+    lastPermessiAccrualMonth?: string;
 };
 
 type Timbratura = {
@@ -62,6 +69,9 @@ export function AdminDashboard() {
             usersData.sort((a, b) => (a.firstName + a.lastName).localeCompare(b.firstName + b.lastName, undefined, { numeric: true }));
             setOperators(usersData);
             setIsLoading(false);
+            usersData.forEach(op => {
+                syncMonthlyLeaveAccrual(firestore, op).catch(err => console.error('Accrual sync error:', err));
+            });
         }, (error) => {
             console.error("Error fetching operators:", error);
             setIsLoading(false);
@@ -153,12 +163,20 @@ export function AdminDashboard() {
                                 const totalPending = (pending?.shifts || 0) + (pending?.leaves || 0) + (pending?.overtime || 0);
                                 return (
                                 <Link key={operator.id} href={`/dashboard/operators/${operator.id}/shifts`} passHref>
-                                    <Button variant="outline" className="w-full h-20 justify-start p-4 text-left relative">
-                                        <div className='flex items-center gap-3'>
+                                    <Button variant="outline" className="w-full min-h-[5.25rem] h-auto justify-start p-3.5 text-left relative">
+                                        <div className='flex items-center gap-3 w-full'>
                                             <User className='h-5 w-5 flex-shrink-0'/>
-                                            <div className="flex flex-col">
+                                            <div className="flex flex-col min-w-0 flex-1">
                                                 <span className='truncate font-semibold'>{`${operator.firstName} ${operator.lastName}`}</span>
                                                 <span className='text-xs text-muted-foreground truncate'>Codice: {operator.username}</span>
+                                                <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                                    <span className="inline-flex items-center rounded bg-blue-500/10 text-blue-700 dark:text-blue-300 px-1.5 py-0.5 text-[10px] font-semibold">
+                                                        Ferie: {roundLeaveValue(operator.ferieBalance || 0)} gg
+                                                    </span>
+                                                    <span className="inline-flex items-center rounded bg-purple-500/10 text-purple-700 dark:text-purple-300 px-1.5 py-0.5 text-[10px] font-semibold">
+                                                        Permessi: {roundLeaveValue(operator.permessiBalance || 0)} h
+                                                    </span>
+                                                </div>
                                             </div>
                                         </div>
                                          {totalPending > 0 && (

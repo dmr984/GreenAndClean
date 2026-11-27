@@ -41,6 +41,8 @@ type Operator = {
     workSchedule?: WorkSchedule;
     scheduleType?: 'daily' | 'weekly' | 'monthly';
     hourlyRate?: number;
+    ferieBalance?: number;
+    permessiBalance?: number;
 };
 
 
@@ -169,6 +171,8 @@ export function RequestForm({ userId, onFinished, role }: RequestFormProps) {
 
     const selectedType = watch('requestType');
     const selectedDatesValue = watch('selectedDates');
+    const selectedHoursValue = watch('hours');
+    const deductOvertimeValue = watch('deductFromOvertime');
 
     useEffect(() => {
         if (selectedType === 'festivita' && operator) {
@@ -291,6 +295,39 @@ export function RequestForm({ userId, onFinished, role }: RequestFormProps) {
                                 </SelectContent>
                             </Select>
                             {errors.requestType && <p className="text-xs text-destructive mt-1">{errors.requestType.message}</p>}
+                            {role === 'admin' && operator && (selectedType === 'ferie' || selectedType === 'permesso') && (
+                                <div className="mt-2 rounded-md border px-3 py-2 text-xs bg-muted/40">
+                                    {selectedType === 'ferie' ? (
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <span>
+                                                Ferie disponibili: <strong className="text-blue-600 dark:text-blue-400">{Math.round((Number(operator.ferieBalance) || 0) * 100) / 100} gg</strong>
+                                            </span>
+                                            {selectedDatesValue && selectedDatesValue.length > 0 && (
+                                                <span className="text-muted-foreground">
+                                                    Dopo questa richiesta:{' '}
+                                                    <strong className={((Number(operator.ferieBalance) || 0) - selectedDatesValue.length) < 0 ? 'text-destructive' : 'text-foreground'}>
+                                                        {Math.round(((Number(operator.ferieBalance) || 0) - selectedDatesValue.length) * 100) / 100} gg
+                                                    </strong>
+                                                </span>
+                                            )}
+                                        </div>
+                                    ) : (
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <span>
+                                                Permessi disponibili: <strong className="text-purple-600 dark:text-purple-400">{Math.round((Number(operator.permessiBalance) || 0) * 100) / 100} h</strong>
+                                            </span>
+                                            {!deductOvertimeValue && Number(selectedHoursValue) > 0 && (
+                                                <span className="text-muted-foreground">
+                                                    Dopo questa richiesta:{' '}
+                                                    <strong className={((Number(operator.permessiBalance) || 0) - (Number(selectedHoursValue) || 0) * Math.max(1, selectedDatesValue?.length || 1)) < 0 ? 'text-destructive' : 'text-foreground'}>
+                                                        {Math.round(((Number(operator.permessiBalance) || 0) - (Number(selectedHoursValue) || 0) * Math.max(1, selectedDatesValue?.length || 1)) * 100) / 100} h
+                                                    </strong>
+                                                </span>
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
                         </div>
                     )}
                 />

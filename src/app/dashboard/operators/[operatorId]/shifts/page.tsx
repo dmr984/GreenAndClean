@@ -35,6 +35,7 @@ import { Switch } from '@/components/ui/switch';
 import { FirestorePermissionError, errorEmitter } from '@/firebase';
 import { RequestForm } from '@/components/request-form';
 import { sendNotificationToOperator, getNotificationSettings, DEFAULT_NOTIFICATION_SETTINGS, applyTemplate, formatHoursLabel, parseHoursInput, type NotificationSettings } from '@/lib/notification-service';
+import { syncMonthlyLeaveAccrual, adjustOperatorLeaveBalance, computeRequestLeaveUsage, roundLeaveValue, getCurrentYearMonth } from '@/lib/leave-balance';
 
 
 type DayOfWeek = 'monday' | 'tuesday' | 'wednesday' | 'thursday' | 'friday' | 'saturday' | 'sunday';
@@ -192,6 +193,9 @@ type Request = {
     createdAt?: Timestamp;
     viewedByOperator?: boolean;
     applyContractualRate?: boolean;
+    balanceDeducted?: boolean;
+    deductedFerieDays?: number;
+    deductedPermessiHours?: number;
 };
 
 type AddRequestContext = {
@@ -203,7 +207,7 @@ type AddRequestContext = {
 
 const ITEMS_PER_PAGE = 5;
 
-const SummaryCard = ({ title, value, cost, costClassName, icon: Icon, subtext, className, actionButton }: { title: string, value: string | number, cost?: string, costClassName?: string, icon?: React.ElementType, subtext?: string, className?: string, actionButton?: React.ReactNode }) => (
+const SummaryCard = ({ title, value, cost, costClassName, icon: Icon, subtext, extraContent, className, actionButton }: { title: string, value: string | number, cost?: string, costClassName?: string, icon?: React.ElementType, subtext?: string, extraContent?: React.ReactNode, className?: string, actionButton?: React.ReactNode }) => (
     <Card className={cn("p-3 flex flex-col justify-between shadow-xs border transition-colors", className)}>
         <div>
             <div className="flex items-center justify-between gap-1 pb-1">
@@ -219,6 +223,7 @@ const SummaryCard = ({ title, value, cost, costClassName, icon: Icon, subtext, c
                     {cost}
                 </div>
             )}
+            {extraContent}
         </div>
         {subtext && <p className="text-[10px] leading-tight text-muted-foreground truncate mt-1.5" title={subtext}>{subtext}</p>}
     </Card>
@@ -350,6 +355,14 @@ export default function ShiftApprovalPage() {
     const [isAbsenceDialogOpen, setIsAbsenceDialogOpen] = useState(false);
     const [isSavingAbsence, setIsSavingAbsence] = useState(false);
     const [requestsLoaded, setRequestsLoaded] = useState(false);
+    const [isLeaveBalanceDialogOpen, setIsLeaveBalanceDialogOpen] = useState(false);
+    const [isSavingLeaveBalance, setIsSavingLeaveBalance] = useState(false);
+    const [leaveBalanceForm, setLeaveBalanceForm] = useState({
+        ferieBalance: '0',
+        ferieMonthlyAccrual: '0',
+        permessiBalance: '0',
+        permessiMonthlyAccrual: '0',
+    });
     const ensuredHolidaysRef = React.useRef<Set<string>>(new Set());
     const [festivitaDialogState, setFestivitaDialogState] = useState<{
         request: Request;
@@ -481,14 +494,17 @@ export default function ShiftApprovalPage() {
              return;
         }
         const operatorDocRef = doc(firestore, 'app-users', operatorId);
-        getDoc(operatorDocRef).then(docSnap => {
+        const unsubOp = onSnapshot(operatorDocRef, (docSnap) => {
             if (docSnap.exists()) {
-                setOperator({ id: docSnap.id, ...docSnap.data() } as Operator);
+                const opData = { id: docSnap.id, ...docSnap.data() } as any;
+                setOperator(opData);
+                syncMonthlyLeaveAccrual(firestore, opData).catch(err => console.error('Leave accrual sync error:', err));
             } else {
                 toast({title: 'Errore', description: 'Operatore non trovato.', variant: 'destructive'});
                 router.push('/dashboard');
             }
         });
+        return () => unsubOp();
     }, [firestore, operatorId, router, toast]);
 
     useEffect(() => {
@@ -1265,6 +1281,27 @@ export default function ShiftApprovalPage() {
                 });
             }
 
+            const prevReq = selectedRequestForEdit.request;
+            const prevDeductedFerie = prevReq?.balanceDeducted ? (Number(prevReq.deductedFerieDays) || 0) : 0;
+            const prevDeductedPermessi = prevReq?.balanceDeducted ? (Number(prevReq.deductedPermessiHours) || 0) : 0;
+
+            const newUsage = selectedRequestForEdit.status === 'approvato'
+                ? computeRequestLeaveUsage({
+                    type: selectedRequestForEdit.type,
+                    startDate: parsedStart,
+                    endDate: parsedEnd,
+                    hours: hoursVal,
+                    deductFromOvertime: isRecupero
+                })
+                : { ferieDays: 0, permessiHours: 0 };
+
+            const ferieDelta = prevDeductedFerie - newUsage.ferieDays;
+            const permessiDelta = prevDeductedPermessi - newUsage.permessiHours;
+
+            basePayload.balanceDeducted = (newUsage.ferieDays > 0 || newUsage.permessiHours > 0);
+            basePayload.deductedFerieDays = newUsage.ferieDays;
+            basePayload.deductedPermessiHours = newUsage.permessiHours;
+
             if (selectedRequestForEdit.id) {
                 const reqRef = doc(firestore, `app-users/${operatorId}/requests`, selectedRequestForEdit.id);
                 await updateDoc(reqRef, basePayload);
@@ -1275,6 +1312,13 @@ export default function ShiftApprovalPage() {
                     reason: basePayload.reason || 'Mancata timbratura approvata come assenza',
                     createdAt: serverTimestamp(),
                     viewedByOperator: true
+                });
+            }
+
+            if (ferieDelta !== 0 || permessiDelta !== 0) {
+                await adjustOperatorLeaveBalance(firestore, operatorId, {
+                    ferieDays: ferieDelta,
+                    permessiHours: permessiDelta
                 });
             }
 
@@ -1304,6 +1348,52 @@ export default function ShiftApprovalPage() {
             toast({ title: 'Errore', description: 'Impossibile salvare la modifica.', variant: 'destructive' });
         } finally {
             setIsSavingAbsence(false);
+        }
+    };
+
+    const handleOpenLeaveBalanceDialog = () => {
+        if (!operator) return;
+        setLeaveBalanceForm({
+            ferieBalance: String(roundLeaveValue((operator as any).ferieBalance || 0)),
+            ferieMonthlyAccrual: String(roundLeaveValue((operator as any).ferieMonthlyAccrual || 0)),
+            permessiBalance: String(roundLeaveValue((operator as any).permessiBalance || 0)),
+            permessiMonthlyAccrual: String(roundLeaveValue((operator as any).permessiMonthlyAccrual || 0)),
+        });
+        setIsLeaveBalanceDialogOpen(true);
+    };
+
+    const handleSaveLeaveBalance = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!firestore || !operator) return;
+        setIsSavingLeaveBalance(true);
+        try {
+            const ferieBal = roundLeaveValue(parseFloat(leaveBalanceForm.ferieBalance.replace(',', '.')) || 0);
+            const ferieAcc = roundLeaveValue(parseFloat(leaveBalanceForm.ferieMonthlyAccrual.replace(',', '.')) || 0);
+            const permBal = roundLeaveValue(parseFloat(leaveBalanceForm.permessiBalance.replace(',', '.')) || 0);
+            const permAcc = roundLeaveValue(parseFloat(leaveBalanceForm.permessiMonthlyAccrual.replace(',', '.')) || 0);
+            const currentYM = getCurrentYearMonth();
+
+            const patch: Record<string, any> = {
+                ferieBalance: ferieBal,
+                ferieMonthlyAccrual: ferieAcc,
+                permessiBalance: permBal,
+                permessiMonthlyAccrual: permAcc,
+            };
+            if (ferieAcc > 0 && !(operator as any).lastFerieAccrualMonth) {
+                patch.lastFerieAccrualMonth = currentYM;
+            }
+            if (permAcc > 0 && !(operator as any).lastPermessiAccrualMonth) {
+                patch.lastPermessiAccrualMonth = currentYM;
+            }
+
+            await updateDoc(doc(firestore, 'app-users', operator.id), patch);
+            toast({ title: 'Saldi Aggiornati', description: 'Saldi Ferie e Permessi aggiornati manualmente.' });
+            setIsLeaveBalanceDialogOpen(false);
+        } catch (err) {
+            console.error('Errore salvataggio saldi ferie/permessi:', err);
+            toast({ title: 'Errore', description: 'Impossibile aggiornare i saldi.', variant: 'destructive' });
+        } finally {
+            setIsSavingLeaveBalance(false);
         }
     };
 
@@ -2456,6 +2546,16 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
         const requestRef = doc(firestore, `app-users/${operatorId}/requests`, idToDelete);
         try {
             await deleteDoc(requestRef);
+            if (reqObj?.balanceDeducted) {
+                const restoreFerie = Number(reqObj.deductedFerieDays) || 0;
+                const restorePermessi = Number(reqObj.deductedPermessiHours) || 0;
+                if (restoreFerie > 0 || restorePermessi > 0) {
+                    await adjustOperatorLeaveBalance(firestore, operatorId, {
+                        ferieDays: restoreFerie,
+                        permessiHours: restorePermessi
+                    });
+                }
+            }
             toast({ title: 'Voce eliminata', description: 'La richiesta è stata rimossa con successo.' });
         } catch (error) {
             console.error('Error deleting request:', error);
@@ -3191,7 +3291,19 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
             } else if (request.amount !== undefined) {
                 singleUpdateData.amount = request.amount;
             }
+            const usage = !request.balanceDeducted ? computeRequestLeaveUsage(request) : { ferieDays: 0, permessiHours: 0 };
+            if (usage.ferieDays > 0 || usage.permessiHours > 0) {
+                singleUpdateData.balanceDeducted = true;
+                singleUpdateData.deductedFerieDays = usage.ferieDays;
+                singleUpdateData.deductedPermessiHours = usage.permessiHours;
+            }
             await updateDoc(docRef, singleUpdateData);
+            if (usage.ferieDays > 0 || usage.permessiHours > 0) {
+                await adjustOperatorLeaveBalance(firestore, operator.id, {
+                    ferieDays: -usage.ferieDays,
+                    permessiHours: -usage.permessiHours
+                });
+            }
             toast({ title: 'Successo', description: `Richiesta approvata (${isPaid ? 'retribuita' : 'non retribuita'}).` });
 
             const typeLabel = request.type.charAt(0).toUpperCase() + request.type.slice(1);
@@ -3222,6 +3334,8 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
             const batch = writeBatch(firestore);
             const reqsToApprove = pendingRequests.filter(r => selectedRequestIds.has(r.id));
 
+            let totalFerieToDeduct = 0;
+            let totalPermessiToDeduct = 0;
             for (const req of reqsToApprove) {
                 const docRef = doc(firestore, `app-users/${operator.id}/requests`, req.id);
                 const dailyCosts: Record<string, number> = {};
@@ -3280,10 +3394,24 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                 } else if (req.amount !== undefined) {
                     batchUpdateData.amount = req.amount;
                 }
+                const usage = !req.balanceDeducted ? computeRequestLeaveUsage(req) : { ferieDays: 0, permessiHours: 0 };
+                if (usage.ferieDays > 0 || usage.permessiHours > 0) {
+                    batchUpdateData.balanceDeducted = true;
+                    batchUpdateData.deductedFerieDays = usage.ferieDays;
+                    batchUpdateData.deductedPermessiHours = usage.permessiHours;
+                    totalFerieToDeduct += usage.ferieDays;
+                    totalPermessiToDeduct += usage.permessiHours;
+                }
                 batch.update(docRef, batchUpdateData);
             }
 
             await batch.commit();
+            if (totalFerieToDeduct > 0 || totalPermessiToDeduct > 0) {
+                await adjustOperatorLeaveBalance(firestore, operator.id, {
+                    ferieDays: -totalFerieToDeduct,
+                    permessiHours: -totalPermessiToDeduct
+                });
+            }
 
             const notifiableReqs = reqsToApprove.filter(r => r.type !== 'malattia' && r.type !== 'anticipo' && r.type !== 'festivita');
             if (shouldNotify && notifiableReqs.length > 0) {
@@ -4384,22 +4512,56 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                                             icon={Plus} 
                                             className="bg-amber-500/5 border-amber-500/20"
                                         />
-                                        <SummaryCard 
-                                            title="Ferie" 
-                                            value={`${finalFerieDays} GG`} 
+                                        <SummaryCard
+                                            title="Ferie"
+                                            value={`${finalFerieDays} GG`}
                                             cost={ferieCost.toLocaleString('it-IT', { style: 'currency', currency: 'EUR' })}
                                             subtext={`Ore totali: ${finalFerieHours}h effettuate`}
+                                            extraContent={
+                                                <div className="mt-1.5 inline-flex items-center gap-1 rounded bg-blue-600/10 text-blue-700 dark:text-blue-300 px-1.5 py-0.5 text-[10px] font-bold">
+                                                    Residue: {roundLeaveValue((operator as any).ferieBalance || 0)} gg
+                                                </div>
+                                            }
+                                            actionButton={
+                                                <Button
+                                                    type="button"
+                                                    variant="ghost"
+                                                    size="icon"
+                                                    className="h-5 w-5 text-blue-600 hover:bg-blue-500/10"
+                                                    onClick={handleOpenLeaveBalanceDialog}
+                                                    title="Modifica saldo ferie e maturazione mensile"
+                                                >
+                                                    <Pencil className="h-3 w-3" />
+                                                </Button>
+                                            }
                                             icon={Plane}
                                             className="bg-blue-500/5 border-blue-500/20"
                                         />
-                                        <SummaryCard 
-                                            title="Permessi" 
-                                            value={`${finalPermessoHours} Ore`} 
+                                        <SummaryCard
+                                            title="Permessi"
+                                            value={`${finalPermessoHours} Ore`}
                                             cost={permessoCost.toLocaleString('it-IT', { style: 'currency', currency: 'EUR' })}
                                             subtext={
                                                 ((monthlySummary.recuperoStraordinariHours || 0) > 0 || monthlySummary.isPermessoDeductedFromOvertime)
                                                     ? `Ore totali: ${finalPermessoHours}h (scalati ${monthlySummary.recuperoStraordinariHours || 0}h)`
                                                     : `Ore totali: ${finalPermessoHours}h effettuate`
+                                            }
+                                            extraContent={
+                                                <div className="mt-1.5 inline-flex items-center gap-1 rounded bg-purple-600/10 text-purple-700 dark:text-purple-300 px-1.5 py-0.5 text-[10px] font-bold">
+                                                    Residui: {roundLeaveValue((operator as any).permessiBalance || 0)} h
+                                                </div>
+                                            }
+                                            actionButton={
+                                                <Button
+                                                    type="button"
+                                                    variant="ghost"
+                                                    size="icon"
+                                                    className="h-5 w-5 text-purple-600 hover:bg-purple-500/10"
+                                                    onClick={handleOpenLeaveBalanceDialog}
+                                                    title="Modifica saldo permessi e maturazione mensile"
+                                                >
+                                                    <Pencil className="h-3 w-3" />
+                                                </Button>
                                             }
                                             icon={UserCheck}
                                             className="bg-purple-500/5 border-purple-500/20"
@@ -6141,6 +6303,70 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                         <Button variant="outline" onClick={() => setAddRequestContext(null)}>Annulla</Button>
                         <Button onClick={handleAddRequest}>Aggiungi e Approva</Button>
                     </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            <Dialog open={isLeaveBalanceDialogOpen} onOpenChange={setIsLeaveBalanceDialogOpen}>
+                <DialogContent className="sm:max-w-md">
+                    <form onSubmit={handleSaveLeaveBalance}>
+                        <DialogHeader>
+                            <DialogTitle>Modifica Saldi Ferie & Permessi</DialogTitle>
+                            <DialogDescription>
+                                Imposta manualmente i saldi residui e la maturazione mensile automatica per {operator.firstName} {operator.lastName} (visibile solo all'amministratore).
+                            </DialogDescription>
+                        </DialogHeader>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 py-4">
+                            <div className="space-y-1.5">
+                                <Label htmlFor="eom-ferieBalance">Ferie Residue (gg)</Label>
+                                <Input
+                                    id="eom-ferieBalance"
+                                    type="number"
+                                    step="0.01"
+                                    value={leaveBalanceForm.ferieBalance}
+                                    onChange={(e) => setLeaveBalanceForm(prev => ({ ...prev, ferieBalance: e.target.value }))}
+                                />
+                            </div>
+                            <div className="space-y-1.5">
+                                <Label htmlFor="eom-ferieAccrual">Maturazione Ferie (gg/mese)</Label>
+                                <Input
+                                    id="eom-ferieAccrual"
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    value={leaveBalanceForm.ferieMonthlyAccrual}
+                                    onChange={(e) => setLeaveBalanceForm(prev => ({ ...prev, ferieMonthlyAccrual: e.target.value }))}
+                                />
+                            </div>
+                            <div className="space-y-1.5">
+                                <Label htmlFor="eom-permessiBalance">Permessi Residui (h)</Label>
+                                <Input
+                                    id="eom-permessiBalance"
+                                    type="number"
+                                    step="0.5"
+                                    value={leaveBalanceForm.permessiBalance}
+                                    onChange={(e) => setLeaveBalanceForm(prev => ({ ...prev, permessiBalance: e.target.value }))}
+                                />
+                            </div>
+                            <div className="space-y-1.5">
+                                <Label htmlFor="eom-permessiAccrual">Maturazione Permessi (h/mese)</Label>
+                                <Input
+                                    id="eom-permessiAccrual"
+                                    type="number"
+                                    step="0.5"
+                                    min="0"
+                                    value={leaveBalanceForm.permessiMonthlyAccrual}
+                                    onChange={(e) => setLeaveBalanceForm(prev => ({ ...prev, permessiMonthlyAccrual: e.target.value }))}
+                                />
+                            </div>
+                        </div>
+                        <DialogFooter>
+                            <Button type="button" variant="outline" onClick={() => setIsLeaveBalanceDialogOpen(false)}>Annulla</Button>
+                            <Button type="submit" disabled={isSavingLeaveBalance}>
+                                {isSavingLeaveBalance && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                                Salva Saldi
+                            </Button>
+                        </DialogFooter>
+                    </form>
                 </DialogContent>
             </Dialog>
 

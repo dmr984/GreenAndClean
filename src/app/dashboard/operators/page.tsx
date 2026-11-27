@@ -7,6 +7,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Users, Loader2, PlusCircle, Pencil, Trash2, Copy, CheckCircle, XCircle, Bell, Smartphone, Lock, Search, ExternalLink } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { getCurrentYearMonth, syncMonthlyLeaveAccrual, roundLeaveValue } from '@/lib/leave-balance';
 import { Button } from '@/components/ui/button';
 import {
   AlertDialog,
@@ -92,6 +93,12 @@ type Operator = {
     entryReminderTime?: string;
     exitReminderTime?: string;
     showInMonitor?: boolean;
+    ferieBalance?: number;
+    ferieMonthlyAccrual?: number;
+    lastFerieAccrualMonth?: string;
+    permessiBalance?: number;
+    permessiMonthlyAccrual?: number;
+    lastPermessiAccrualMonth?: string;
 };
 
 export default function ManageOperatorsPage() {
@@ -134,6 +141,10 @@ export default function ManageOperatorsPage() {
     const [newEntryReminderTime, setNewEntryReminderTime] = useState('');
     const [newExitReminderTime, setNewExitReminderTime] = useState('');
     const [newShowInMonitor, setNewShowInMonitor] = useState<boolean>(true);
+    const [newFerieBalance, setNewFerieBalance] = useState<number | string>('0');
+    const [newFerieMonthlyAccrual, setNewFerieMonthlyAccrual] = useState<number | string>('0');
+    const [newPermessiBalance, setNewPermessiBalance] = useState<number | string>('0');
+    const [newPermessiMonthlyAccrual, setNewPermessiMonthlyAccrual] = useState<number | string>('0');
 
     const [editingOperatorCode, setEditingOperatorCode] = useState("");
     const [editingFirstName, setEditingFirstName] = useState("");
@@ -160,6 +171,10 @@ export default function ManageOperatorsPage() {
     const [editingEntryReminderTime, setEditingEntryReminderTime] = useState('');
     const [editingExitReminderTime, setEditingExitReminderTime] = useState('');
     const [editingShowInMonitor, setEditingShowInMonitor] = useState<boolean>(true);
+    const [editingFerieBalance, setEditingFerieBalance] = useState<number | string>('0');
+    const [editingFerieMonthlyAccrual, setEditingFerieMonthlyAccrual] = useState<number | string>('0');
+    const [editingPermessiBalance, setEditingPermessiBalance] = useState<number | string>('0');
+    const [editingPermessiMonthlyAccrual, setEditingPermessiMonthlyAccrual] = useState<number | string>('0');
 
     // Impostazioni WorkForce Monitor (App Titolare)
     const [isMonitorSettingsOpen, setIsMonitorSettingsOpen] = useState(false);
@@ -343,6 +358,11 @@ export default function ManageOperatorsPage() {
         const reminderAdvanceMinutes = action === 'add' ? newReminderAdvanceMinutes : editingReminderAdvanceMinutes;
         const entryReminderTime = action === 'add' ? newEntryReminderTime : editingEntryReminderTime;
         const exitReminderTime = action === 'add' ? newExitReminderTime : editingExitReminderTime;
+        const ferieBalanceVal = parseFloat(String(action === 'add' ? newFerieBalance : editingFerieBalance).replace(',', '.')) || 0;
+        const ferieAccrualVal = parseFloat(String(action === 'add' ? newFerieMonthlyAccrual : editingFerieMonthlyAccrual).replace(',', '.')) || 0;
+        const permessiBalanceVal = parseFloat(String(action === 'add' ? newPermessiBalance : editingPermessiBalance).replace(',', '.')) || 0;
+        const permessiAccrualVal = parseFloat(String(action === 'add' ? newPermessiMonthlyAccrual : editingPermessiMonthlyAccrual).replace(',', '.')) || 0;
+        const currentYM = getCurrentYearMonth();
 
         if (!firestore || !firstName.trim() || !lastName.trim() || !operatorCode.trim()) {
             toast({
@@ -420,6 +440,16 @@ export default function ManageOperatorsPage() {
             entryReminderTime: entryReminderTime || '',
             exitReminderTime: exitReminderTime || '',
             showInMonitor: action === 'add' ? newShowInMonitor : editingShowInMonitor,
+            ferieBalance: roundLeaveValue(ferieBalanceVal),
+            ferieMonthlyAccrual: roundLeaveValue(ferieAccrualVal),
+            permessiBalance: roundLeaveValue(permessiBalanceVal),
+            permessiMonthlyAccrual: roundLeaveValue(permessiAccrualVal),
+            lastFerieAccrualMonth: ferieAccrualVal > 0
+                ? ((action === 'edit' && selectedOperator?.lastFerieAccrualMonth) ? selectedOperator.lastFerieAccrualMonth : currentYM)
+                : (action === 'edit' ? selectedOperator?.lastFerieAccrualMonth : undefined),
+            lastPermessiAccrualMonth: permessiAccrualVal > 0
+                ? ((action === 'edit' && selectedOperator?.lastPermessiAccrualMonth) ? selectedOperator.lastPermessiAccrualMonth : currentYM)
+                : (action === 'edit' ? selectedOperator?.lastPermessiAccrualMonth : undefined),
         };
 
         if (parsedEmploymentStartDate) {
@@ -459,6 +489,10 @@ export default function ManageOperatorsPage() {
                 setNewWeeklyContractualHours('');
                 setNewMonthlyContractualHours('');
                 setNewEmploymentStartDate('');
+                setNewFerieBalance('0');
+                setNewFerieMonthlyAccrual('0');
+                setNewPermessiBalance('0');
+                setNewPermessiMonthlyAccrual('0');
               }).catch((error: any) => {
                 if (error.code === 'permission-denied') {
                      errorEmitter.emit('permission-error', new FirestorePermissionError({ operation: 'create', path: 'app-users', requestResourceData: operatorData }));
@@ -965,6 +999,32 @@ export default function ManageOperatorsPage() {
                                                 newExitReminderTime, setNewExitReminderTime
                                             )}
                                         </div>
+                                        <div className="pt-2">
+                                            <Label className="mb-2 block font-semibold text-lg">Ferie & Permessi (Solo Amministratore)</Label>
+                                            <p className="text-xs text-muted-foreground mb-3">Imposta il saldo attuale e quanti giorni/ore maturano automaticamente ogni mese. Il saldo resta salvato anche se elimini i dati dei mesi passati.</p>
+                                            <div className="space-y-3">
+                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                                    <div className="space-y-1.5">
+                                                        <Label htmlFor="new-ferieBalance">Ferie Residue (gg)</Label>
+                                                        <Input id="new-ferieBalance" type="number" step="0.01" value={newFerieBalance} onChange={(e) => setNewFerieBalance(e.target.value)} placeholder="Es: 10" />
+                                                    </div>
+                                                    <div className="space-y-1.5">
+                                                        <Label htmlFor="new-ferieAccrual">Maturazione Ferie (gg/mese)</Label>
+                                                        <Input id="new-ferieAccrual" type="number" step="0.01" min="0" value={newFerieMonthlyAccrual} onChange={(e) => setNewFerieMonthlyAccrual(e.target.value)} placeholder="Es: 2" />
+                                                    </div>
+                                                </div>
+                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                                    <div className="space-y-1.5">
+                                                        <Label htmlFor="new-permessiBalance">Permessi Residui (h)</Label>
+                                                        <Input id="new-permessiBalance" type="number" step="0.5" value={newPermessiBalance} onChange={(e) => setNewPermessiBalance(e.target.value)} placeholder="Es: 16" />
+                                                    </div>
+                                                    <div className="space-y-1.5">
+                                                        <Label htmlFor="new-permessiAccrual">Maturazione Permessi (h/mese)</Label>
+                                                        <Input id="new-permessiAccrual" type="number" step="0.5" min="0" value={newPermessiMonthlyAccrual} onChange={(e) => setNewPermessiMonthlyAccrual(e.target.value)} placeholder="Es: 4" />
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
                                     </div>
                                     <DialogFooter>
                                         <Button type="submit">Salva Operatore</Button>
@@ -1218,7 +1278,16 @@ export default function ManageOperatorsPage() {
                                                         {totalPending > 0 && <Badge variant="destructive">{totalPending}</Badge>}
                                                     </div>
                                                 </TableCell>
-                                                <TableCell>{`${operator.firstName} ${operator.lastName}`}</TableCell>
+                                                <TableCell>{`${operator.firstName} ${operator.lastName}`}
+                                                    <div className="flex flex-wrap gap-1 mt-1">
+                                                        <span className="inline-flex items-center rounded bg-blue-500/10 text-blue-700 dark:text-blue-300 px-1.5 py-0.5 text-[10px] font-semibold">
+                                                            Ferie: {roundLeaveValue(operator.ferieBalance || 0)} gg{operator.ferieMonthlyAccrual ? ` (+${operator.ferieMonthlyAccrual}/m)` : ''}
+                                                        </span>
+                                                        <span className="inline-flex items-center rounded bg-purple-500/10 text-purple-700 dark:text-purple-300 px-1.5 py-0.5 text-[10px] font-semibold">
+                                                            Permessi: {roundLeaveValue(operator.permessiBalance || 0)} h{operator.permessiMonthlyAccrual ? ` (+${operator.permessiMonthlyAccrual}/m)` : ''}
+                                                        </span>
+                                                    </div>
+                                                </TableCell>
                                                 <TableCell>
                                                     {operator.requireGps ?? true ? <CheckCircle className="h-5 w-5 text-green-500" /> : <XCircle className="h-5 w-5 text-red-500" />}
                                                 </TableCell>
@@ -1287,6 +1356,10 @@ export default function ManageOperatorsPage() {
                                                         setEditingReminderAdvanceMinutes(operator.reminderAdvanceMinutes ?? 10);
                                                         setEditingEntryReminderTime(operator.entryReminderTime || '');
                                                         setEditingExitReminderTime(operator.exitReminderTime || '');
+                                                        setEditingFerieBalance(operator.ferieBalance ?? 0);
+                                                        setEditingFerieMonthlyAccrual(operator.ferieMonthlyAccrual ?? 0);
+                                                        setEditingPermessiBalance(operator.permessiBalance ?? 0);
+                                                        setEditingPermessiMonthlyAccrual(operator.permessiMonthlyAccrual ?? 0);
                                                         setIsEditDialogOpen(true);
                                                     }}>
                                                         <Pencil className="h-4 w-4" />
@@ -1376,6 +1449,32 @@ export default function ManageOperatorsPage() {
                                     editingEntryReminderTime, setEditingEntryReminderTime,
                                     editingExitReminderTime, setEditingExitReminderTime
                                 )}
+                            </div>
+                            <div className="pt-2">
+                                <Label className="mb-2 block font-semibold text-lg">Ferie & Permessi (Solo Amministratore)</Label>
+                                <p className="text-xs text-muted-foreground mb-3">Modifica manualmente il saldo o imposta la maturazione mensile automatica. Il saldo resta persistente anche cancellando i dati dei mesi passati.</p>
+                                <div className="space-y-3">
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div className="space-y-1.5">
+                                            <Label htmlFor="edit-ferieBalance">Ferie Residue (gg)</Label>
+                                            <Input id="edit-ferieBalance" type="number" step="0.01" value={editingFerieBalance} onChange={(e) => setEditingFerieBalance(e.target.value)} placeholder="Es: 10" />
+                                        </div>
+                                        <div className="space-y-1.5">
+                                            <Label htmlFor="edit-ferieAccrual">Maturazione Ferie (gg/mese)</Label>
+                                            <Input id="edit-ferieAccrual" type="number" step="0.01" min="0" value={editingFerieMonthlyAccrual} onChange={(e) => setEditingFerieMonthlyAccrual(e.target.value)} placeholder="Es: 2" />
+                                        </div>
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div className="space-y-1.5">
+                                            <Label htmlFor="edit-permessiBalance">Permessi Residui (h)</Label>
+                                            <Input id="edit-permessiBalance" type="number" step="0.5" value={editingPermessiBalance} onChange={(e) => setEditingPermessiBalance(e.target.value)} placeholder="Es: 16" />
+                                        </div>
+                                        <div className="space-y-1.5">
+                                            <Label htmlFor="edit-permessiAccrual">Maturazione Permessi (h/mese)</Label>
+                                            <Input id="edit-permessiAccrual" type="number" step="0.5" min="0" value={editingPermessiMonthlyAccrual} onChange={(e) => setEditingPermessiMonthlyAccrual(e.target.value)} placeholder="Es: 4" />
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
                         </div>
                         <DialogFooter>
