@@ -15,6 +15,7 @@ import { Calendar } from '@/components/ui/calendar';
 import { Calendar as CalendarIcon, Loader2 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
+import { formatFerieHoursWithDays, computeFerieHoursForInterval } from '@/lib/leave-balance';
 import { format, eachDayOfInterval, isSameDay, startOfDay, getDay } from 'date-fns';
 import { it } from 'date-fns/locale';
 import { Badge } from '@/components/ui/badge';
@@ -297,21 +298,26 @@ export function RequestForm({ userId, onFinished, role }: RequestFormProps) {
                             {errors.requestType && <p className="text-xs text-destructive mt-1">{errors.requestType.message}</p>}
                             {role === 'admin' && operator && (selectedType === 'ferie' || selectedType === 'permesso') && (
                                 <div className="mt-2 rounded-md border px-3 py-2 text-xs bg-muted/40">
-                                    {selectedType === 'ferie' ? (
-                                        <div className="flex flex-wrap items-center justify-between gap-2">
-                                            <span>
-                                                Ferie disponibili: <strong className="text-blue-600 dark:text-blue-400">{Math.round((Number(operator.ferieBalance) || 0) * 100) / 100} gg</strong>
-                                            </span>
-                                            {selectedDatesValue && selectedDatesValue.length > 0 && (
-                                                <span className="text-muted-foreground">
-                                                    Dopo questa richiesta:{' '}
-                                                    <strong className={((Number(operator.ferieBalance) || 0) - selectedDatesValue.length) < 0 ? 'text-destructive' : 'text-foreground'}>
-                                                        {Math.round(((Number(operator.ferieBalance) || 0) - selectedDatesValue.length) * 100) / 100} gg
-                                                    </strong>
+                                    {selectedType === 'ferie' ? (() => {
+                                        const currentBal = Number(operator.ferieBalance) || 0;
+                                        const reqHours = (selectedDatesValue || []).reduce((sum, d) => sum + computeFerieHoursForInterval(d, d, operator), 0);
+                                        const afterBal = currentBal - reqHours;
+                                        return (
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <span>
+                                                    Ferie disponibili: <strong className="text-blue-600 dark:text-blue-400">{formatFerieHoursWithDays(currentBal, operator)}</strong>
                                                 </span>
-                                            )}
-                                        </div>
-                                    ) : (
+                                                {selectedDatesValue && selectedDatesValue.length > 0 && (
+                                                    <span className="text-muted-foreground">
+                                                        Dopo questa richiesta ({reqHours} h):{' '}
+                                                        <strong className={afterBal < 0 ? 'text-destructive' : 'text-foreground'}>
+                                                            {formatFerieHoursWithDays(afterBal, operator)}
+                                                        </strong>
+                                                    </span>
+                                                )}
+                                            </div>
+                                        );
+                                    })() : (
                                         <div className="flex flex-wrap items-center justify-between gap-2">
                                             <span>
                                                 Permessi disponibili: <strong className="text-purple-600 dark:text-purple-400">{Math.round((Number(operator.permessiBalance) || 0) * 100) / 100} h</strong>

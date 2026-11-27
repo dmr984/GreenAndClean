@@ -7,7 +7,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Users, Loader2, PlusCircle, Pencil, Trash2, Copy, CheckCircle, XCircle, Bell, Smartphone, Lock, Search, ExternalLink } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
-import { getCurrentYearMonth, syncMonthlyLeaveAccrual, roundLeaveValue } from '@/lib/leave-balance';
+import { getCurrentYearMonth, syncMonthlyLeaveAccrual, roundLeaveValue, formatFerieHoursWithDays } from '@/lib/leave-balance';
 import { Button } from '@/components/ui/button';
 import {
   AlertDialog,
@@ -1005,12 +1005,12 @@ export default function ManageOperatorsPage() {
                                             <div className="space-y-3">
                                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                                     <div className="space-y-1.5">
-                                                        <Label htmlFor="new-ferieBalance">Ferie Residue (gg)</Label>
-                                                        <Input id="new-ferieBalance" type="number" step="0.01" value={newFerieBalance} onChange={(e) => setNewFerieBalance(e.target.value)} placeholder="Es: 10" />
+                                                        <Label htmlFor="new-ferieBalance">Ferie Residue (ore)</Label>
+                                                        <Input id="new-ferieBalance" type="number" step="0.5" value={newFerieBalance} onChange={(e) => setNewFerieBalance(e.target.value)} placeholder="Es: 80" />
                                                     </div>
                                                     <div className="space-y-1.5">
-                                                        <Label htmlFor="new-ferieAccrual">Maturazione Ferie (gg/mese)</Label>
-                                                        <Input id="new-ferieAccrual" type="number" step="0.01" min="0" value={newFerieMonthlyAccrual} onChange={(e) => setNewFerieMonthlyAccrual(e.target.value)} placeholder="Es: 2" />
+                                                        <Label htmlFor="new-ferieAccrual">Maturazione Ferie (ore/mese)</Label>
+                                                        <Input id="new-ferieAccrual" type="number" step="0.5" min="0" value={newFerieMonthlyAccrual} onChange={(e) => setNewFerieMonthlyAccrual(e.target.value)} placeholder="Es: 16" />
                                                     </div>
                                                 </div>
                                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1281,7 +1281,7 @@ export default function ManageOperatorsPage() {
                                                 <TableCell>{`${operator.firstName} ${operator.lastName}`}
                                                     <div className="flex flex-wrap gap-1 mt-1">
                                                         <span className="inline-flex items-center rounded bg-blue-500/10 text-blue-700 dark:text-blue-300 px-1.5 py-0.5 text-[10px] font-semibold">
-                                                            Ferie: {roundLeaveValue(operator.ferieBalance || 0)} gg{operator.ferieMonthlyAccrual ? ` (+${operator.ferieMonthlyAccrual}/m)` : ''}
+                                                            Ferie: {formatFerieHoursWithDays(operator.ferieBalance || 0, operator)}{operator.ferieMonthlyAccrual ? ` (+${operator.ferieMonthlyAccrual}h/m)` : ''}
                                                         </span>
                                                         <span className="inline-flex items-center rounded bg-purple-500/10 text-purple-700 dark:text-purple-300 px-1.5 py-0.5 text-[10px] font-semibold">
                                                             Permessi: {roundLeaveValue(operator.permessiBalance || 0)} h{operator.permessiMonthlyAccrual ? ` (+${operator.permessiMonthlyAccrual}/m)` : ''}
@@ -1456,12 +1456,12 @@ export default function ManageOperatorsPage() {
                                 <div className="space-y-3">
                                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                         <div className="space-y-1.5">
-                                            <Label htmlFor="edit-ferieBalance">Ferie Residue (gg)</Label>
-                                            <Input id="edit-ferieBalance" type="number" step="0.01" value={editingFerieBalance} onChange={(e) => setEditingFerieBalance(e.target.value)} placeholder="Es: 10" />
+                                            <Label htmlFor="edit-ferieBalance">Ferie Residue (ore)</Label>
+                                            <Input id="edit-ferieBalance" type="number" step="0.5" value={editingFerieBalance} onChange={(e) => setEditingFerieBalance(e.target.value)} placeholder="Es: 80" />
                                         </div>
                                         <div className="space-y-1.5">
-                                            <Label htmlFor="edit-ferieAccrual">Maturazione Ferie (gg/mese)</Label>
-                                            <Input id="edit-ferieAccrual" type="number" step="0.01" min="0" value={editingFerieMonthlyAccrual} onChange={(e) => setEditingFerieMonthlyAccrual(e.target.value)} placeholder="Es: 2" />
+                                            <Label htmlFor="edit-ferieAccrual">Maturazione Ferie (ore/mese)</Label>
+                                            <Input id="edit-ferieAccrual" type="number" step="0.5" min="0" value={editingFerieMonthlyAccrual} onChange={(e) => setEditingFerieMonthlyAccrual(e.target.value)} placeholder="Es: 16" />
                                         </div>
                                     </div>
                                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

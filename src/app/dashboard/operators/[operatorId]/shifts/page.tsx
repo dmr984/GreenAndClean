@@ -35,7 +35,7 @@ import { Switch } from '@/components/ui/switch';
 import { FirestorePermissionError, errorEmitter } from '@/firebase';
 import { RequestForm } from '@/components/request-form';
 import { sendNotificationToOperator, getNotificationSettings, DEFAULT_NOTIFICATION_SETTINGS, applyTemplate, formatHoursLabel, parseHoursInput, type NotificationSettings } from '@/lib/notification-service';
-import { syncMonthlyLeaveAccrual, adjustOperatorLeaveBalance, computeRequestLeaveUsage, roundLeaveValue, getCurrentYearMonth } from '@/lib/leave-balance';
+import { syncMonthlyLeaveAccrual, adjustOperatorLeaveBalance, computeRequestLeaveUsage, roundLeaveValue, getCurrentYearMonth, formatFerieHoursWithDays } from '@/lib/leave-balance';
 
 
 type DayOfWeek = 'monday' | 'tuesday' | 'wednesday' | 'thursday' | 'friday' | 'saturday' | 'sunday';
@@ -194,7 +194,7 @@ type Request = {
     viewedByOperator?: boolean;
     applyContractualRate?: boolean;
     balanceDeducted?: boolean;
-    deductedFerieDays?: number;
+    deductedFerieHours?: number;
     deductedPermessiHours?: number;
 };
 
@@ -1282,7 +1282,7 @@ export default function ShiftApprovalPage() {
             }
 
             const prevReq = selectedRequestForEdit.request;
-            const prevDeductedFerie = prevReq?.balanceDeducted ? (Number(prevReq.deductedFerieDays) || 0) : 0;
+            const prevDeductedFerie = prevReq?.balanceDeducted ? (Number(prevReq.deductedFerieHours) || 0) : 0;
             const prevDeductedPermessi = prevReq?.balanceDeducted ? (Number(prevReq.deductedPermessiHours) || 0) : 0;
 
             const newUsage = selectedRequestForEdit.status === 'approvato'
@@ -1292,14 +1292,14 @@ export default function ShiftApprovalPage() {
                     endDate: parsedEnd,
                     hours: hoursVal,
                     deductFromOvertime: isRecupero
-                })
-                : { ferieDays: 0, permessiHours: 0 };
+                }, operator)
+                : { ferieHours: 0, permessiHours: 0 };
 
-            const ferieDelta = prevDeductedFerie - newUsage.ferieDays;
+            const ferieDelta = prevDeductedFerie - newUsage.ferieHours;
             const permessiDelta = prevDeductedPermessi - newUsage.permessiHours;
 
-            basePayload.balanceDeducted = (newUsage.ferieDays > 0 || newUsage.permessiHours > 0);
-            basePayload.deductedFerieDays = newUsage.ferieDays;
+            basePayload.balanceDeducted = (newUsage.ferieHours > 0 || newUsage.permessiHours > 0);
+            basePayload.deductedFerieHours = newUsage.ferieHours;
             basePayload.deductedPermessiHours = newUsage.permessiHours;
 
             if (selectedRequestForEdit.id) {
@@ -1317,7 +1317,7 @@ export default function ShiftApprovalPage() {
 
             if (ferieDelta !== 0 || permessiDelta !== 0) {
                 await adjustOperatorLeaveBalance(firestore, operatorId, {
-                    ferieDays: ferieDelta,
+                    ferieHours: ferieDelta,
                     permessiHours: permessiDelta
                 });
             }
@@ -2547,11 +2547,11 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
         try {
             await deleteDoc(requestRef);
             if (reqObj?.balanceDeducted) {
-                const restoreFerie = Number(reqObj.deductedFerieDays) || 0;
+                const restoreFerie = Number(reqObj.deductedFerieHours) || 0;
                 const restorePermessi = Number(reqObj.deductedPermessiHours) || 0;
                 if (restoreFerie > 0 || restorePermessi > 0) {
                     await adjustOperatorLeaveBalance(firestore, operatorId, {
-                        ferieDays: restoreFerie,
+                        ferieHours: restoreFerie,
                         permessiHours: restorePermessi
                     });
                 }
@@ -3291,16 +3291,16 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
             } else if (request.amount !== undefined) {
                 singleUpdateData.amount = request.amount;
             }
-            const usage = !request.balanceDeducted ? computeRequestLeaveUsage(request) : { ferieDays: 0, permessiHours: 0 };
-            if (usage.ferieDays > 0 || usage.permessiHours > 0) {
+            const usage = !request.balanceDeducted ? computeRequestLeaveUsage(request, operator) : { ferieHours: 0, permessiHours: 0 };
+            if (usage.ferieHours > 0 || usage.permessiHours > 0) {
                 singleUpdateData.balanceDeducted = true;
-                singleUpdateData.deductedFerieDays = usage.ferieDays;
+                singleUpdateData.deductedFerieHours = usage.ferieHours;
                 singleUpdateData.deductedPermessiHours = usage.permessiHours;
             }
             await updateDoc(docRef, singleUpdateData);
-            if (usage.ferieDays > 0 || usage.permessiHours > 0) {
+            if (usage.ferieHours > 0 || usage.permessiHours > 0) {
                 await adjustOperatorLeaveBalance(firestore, operator.id, {
-                    ferieDays: -usage.ferieDays,
+                    ferieHours: -usage.ferieHours,
                     permessiHours: -usage.permessiHours
                 });
             }
@@ -3394,12 +3394,12 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                 } else if (req.amount !== undefined) {
                     batchUpdateData.amount = req.amount;
                 }
-                const usage = !req.balanceDeducted ? computeRequestLeaveUsage(req) : { ferieDays: 0, permessiHours: 0 };
-                if (usage.ferieDays > 0 || usage.permessiHours > 0) {
+                const usage = !req.balanceDeducted ? computeRequestLeaveUsage(req, operator) : { ferieHours: 0, permessiHours: 0 };
+                if (usage.ferieHours > 0 || usage.permessiHours > 0) {
                     batchUpdateData.balanceDeducted = true;
-                    batchUpdateData.deductedFerieDays = usage.ferieDays;
+                    batchUpdateData.deductedFerieHours = usage.ferieHours;
                     batchUpdateData.deductedPermessiHours = usage.permessiHours;
-                    totalFerieToDeduct += usage.ferieDays;
+                    totalFerieToDeduct += usage.ferieHours;
                     totalPermessiToDeduct += usage.permessiHours;
                 }
                 batch.update(docRef, batchUpdateData);
@@ -3408,7 +3408,7 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
             await batch.commit();
             if (totalFerieToDeduct > 0 || totalPermessiToDeduct > 0) {
                 await adjustOperatorLeaveBalance(firestore, operator.id, {
-                    ferieDays: -totalFerieToDeduct,
+                    ferieHours: -totalFerieToDeduct,
                     permessiHours: -totalPermessiToDeduct
                 });
             }
@@ -4519,7 +4519,7 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                                             subtext={`Ore totali: ${finalFerieHours}h effettuate`}
                                             extraContent={
                                                 <div className="mt-1.5 inline-flex items-center gap-1 rounded bg-blue-600/10 text-blue-700 dark:text-blue-300 px-1.5 py-0.5 text-[10px] font-bold">
-                                                    Residue: {roundLeaveValue((operator as any).ferieBalance || 0)} gg
+                                                    Residue: {formatFerieHoursWithDays((operator as any).ferieBalance || 0, operator)}
                                                 </div>
                                             }
                                             actionButton={
@@ -6317,21 +6317,24 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                         </DialogHeader>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 py-4">
                             <div className="space-y-1.5">
-                                <Label htmlFor="eom-ferieBalance">Ferie Residue (gg)</Label>
+                                <Label htmlFor="eom-ferieBalance">Ferie Residue (ore)</Label>
                                 <Input
                                     id="eom-ferieBalance"
                                     type="number"
-                                    step="0.01"
+                                    step="0.5"
                                     value={leaveBalanceForm.ferieBalance}
                                     onChange={(e) => setLeaveBalanceForm(prev => ({ ...prev, ferieBalance: e.target.value }))}
                                 />
+                                <p className="text-[11px] text-muted-foreground">
+                                    Equivalente: {formatFerieHoursWithDays(parseFloat(leaveBalanceForm.ferieBalance.replace(',', '.')) || 0, operator)}
+                                </p>
                             </div>
                             <div className="space-y-1.5">
-                                <Label htmlFor="eom-ferieAccrual">Maturazione Ferie (gg/mese)</Label>
+                                <Label htmlFor="eom-ferieAccrual">Maturazione Ferie (ore/mese)</Label>
                                 <Input
                                     id="eom-ferieAccrual"
                                     type="number"
-                                    step="0.01"
+                                    step="0.5"
                                     min="0"
                                     value={leaveBalanceForm.ferieMonthlyAccrual}
                                     onChange={(e) => setLeaveBalanceForm(prev => ({ ...prev, ferieMonthlyAccrual: e.target.value }))}

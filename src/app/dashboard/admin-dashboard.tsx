@@ -8,13 +8,14 @@ import { Button } from '@/components/ui/button';
 import Link from 'next/link';
 import { Badge } from '@/components/ui/badge';
 import { format, startOfDay } from 'date-fns';
-import { syncMonthlyLeaveAccrual, roundLeaveValue } from '@/lib/leave-balance';
+import { syncMonthlyLeaveAccrual, roundLeaveValue, formatFerieHoursWithDays } from '@/lib/leave-balance';
 
 type Operator = {
     id: string;
     username: string;
     firstName: string;
     lastName: string;
+    workSchedule?: any;
     ferieBalance?: number;
     ferieMonthlyAccrual?: number;
     lastFerieAccrualMonth?: string;
@@ -171,7 +172,7 @@ export function AdminDashboard() {
                                                 <span className='text-xs text-muted-foreground truncate'>Codice: {operator.username}</span>
                                                 <div className="flex flex-wrap items-center gap-1.5 mt-1">
                                                     <span className="inline-flex items-center rounded bg-blue-500/10 text-blue-700 dark:text-blue-300 px-1.5 py-0.5 text-[10px] font-semibold">
-                                                        Ferie: {roundLeaveValue(operator.ferieBalance || 0)} gg
+                                                        Ferie: {formatFerieHoursWithDays(operator.ferieBalance || 0, operator)}
                                                     </span>
                                                     <span className="inline-flex items-center rounded bg-purple-500/10 text-purple-700 dark:text-purple-300 px-1.5 py-0.5 text-[10px] font-semibold">
                                                         Permessi: {roundLeaveValue(operator.permessiBalance || 0)} h
