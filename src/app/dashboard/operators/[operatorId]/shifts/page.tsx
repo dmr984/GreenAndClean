@@ -362,6 +362,8 @@ export default function ShiftApprovalPage() {
         ferieMonthlyAccrual: '0',
         permessiBalance: '0',
         permessiMonthlyAccrual: '0',
+        rolBalance: '0',
+        bancaOreBalance: '0',
     });
     const ensuredHolidaysRef = React.useRef<Set<string>>(new Set());
     const [festivitaDialogState, setFestivitaDialogState] = useState<{
@@ -1358,6 +1360,8 @@ export default function ShiftApprovalPage() {
             ferieMonthlyAccrual: String(roundLeaveValue((operator as any).ferieMonthlyAccrual || 0)),
             permessiBalance: String(roundLeaveValue((operator as any).permessiBalance || 0)),
             permessiMonthlyAccrual: String(roundLeaveValue((operator as any).permessiMonthlyAccrual || 0)),
+            rolBalance: String(roundLeaveValue((operator as any).rolBalance || 0)),
+            bancaOreBalance: String(roundLeaveValue((operator as any).bancaOreBalance || 0)),
         });
         setIsLeaveBalanceDialogOpen(true);
     };
@@ -1371,6 +1375,8 @@ export default function ShiftApprovalPage() {
             const ferieAcc = roundLeaveValue(parseFloat(leaveBalanceForm.ferieMonthlyAccrual.replace(',', '.')) || 0);
             const permBal = roundLeaveValue(parseFloat(leaveBalanceForm.permessiBalance.replace(',', '.')) || 0);
             const permAcc = roundLeaveValue(parseFloat(leaveBalanceForm.permessiMonthlyAccrual.replace(',', '.')) || 0);
+            const rolBal = roundLeaveValue(parseFloat(leaveBalanceForm.rolBalance.replace(',', '.')) || 0);
+            const bancaBal = roundLeaveValue(parseFloat(leaveBalanceForm.bancaOreBalance.replace(',', '.')) || 0);
             const currentYM = getCurrentYearMonth();
 
             const patch: Record<string, any> = {
@@ -1378,6 +1384,8 @@ export default function ShiftApprovalPage() {
                 ferieMonthlyAccrual: ferieAcc,
                 permessiBalance: permBal,
                 permessiMonthlyAccrual: permAcc,
+                rolBalance: rolBal,
+                bancaOreBalance: bancaBal,
             };
             if (ferieAcc > 0 && !(operator as any).lastFerieAccrualMonth) {
                 patch.lastFerieAccrualMonth = currentYM;
@@ -1387,7 +1395,7 @@ export default function ShiftApprovalPage() {
             }
 
             await updateDoc(doc(firestore, 'app-users', operator.id), patch);
-            toast({ title: 'Saldi Aggiornati', description: 'Saldi Ferie e Permessi aggiornati manualmente.' });
+            toast({ title: 'Saldi Aggiornati', description: 'Saldi Ferie, Ex.Fest., ROL/PAR e Banca Ore aggiornati.' });
             setIsLeaveBalanceDialogOpen(false);
         } catch (err) {
             console.error('Errore salvataggio saldi ferie/permessi:', err);
@@ -4518,8 +4526,15 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                                             cost={ferieCost.toLocaleString('it-IT', { style: 'currency', currency: 'EUR' })}
                                             subtext={`Ore totali: ${finalFerieHours}h effettuate`}
                                             extraContent={
-                                                <div className="mt-1.5 inline-flex items-center gap-1 rounded bg-blue-600/10 text-blue-700 dark:text-blue-300 px-1.5 py-0.5 text-[10px] font-bold">
-                                                    Residue: {formatFerieHoursWithDays((operator as any).ferieBalance || 0, operator)}
+                                                <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                                                    <span className="inline-flex items-center gap-1 rounded bg-rose-600/10 text-rose-700 dark:text-rose-300 px-1.5 py-0.5 text-[10px] font-bold">
+                                                        Residue: {formatFerieHoursWithDays((operator as any).ferieBalance || 0, operator)}
+                                                    </span>
+                                                    {(operator as any).leaveBalancePeriod && (
+                                                        <span className="inline-flex items-center rounded bg-muted text-muted-foreground px-1.5 py-0.5 text-[9px] font-semibold">
+                                                            Ced. {(operator as any).leaveBalancePeriod}
+                                                        </span>
+                                                    )}
                                                 </div>
                                             }
                                             actionButton={
@@ -4547,8 +4562,16 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                                                     : `Ore totali: ${finalPermessoHours}h effettuate`
                                             }
                                             extraContent={
-                                                <div className="mt-1.5 inline-flex items-center gap-1 rounded bg-purple-600/10 text-purple-700 dark:text-purple-300 px-1.5 py-0.5 text-[10px] font-bold">
-                                                    Residui: {roundLeaveValue((operator as any).permessiBalance || 0)} h
+                                                <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                                                    <span className="inline-flex items-center rounded bg-amber-600/10 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 text-[10px] font-bold">
+                                                        Ex.Fest.: {roundLeaveValue((operator as any).permessiBalance || 0)} h
+                                                    </span>
+                                                    <span className="inline-flex items-center rounded bg-blue-600/10 text-blue-700 dark:text-blue-300 px-1.5 py-0.5 text-[10px] font-bold">
+                                                        ROL/PAR: {roundLeaveValue((operator as any).rolBalance || 0)} h
+                                                    </span>
+                                                    <span className="inline-flex items-center rounded bg-emerald-600/10 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 text-[10px] font-bold">
+                                                        Banca Ore: {roundLeaveValue((operator as any).bancaOreBalance || 0)} h
+                                                    </span>
                                                 </div>
                                             }
                                             actionButton={
@@ -6341,11 +6364,11 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                                 />
                             </div>
                             <div className="space-y-1.5">
-                                <Label htmlFor="eom-permessiBalance">Permessi Residui (h)</Label>
+                                <Label htmlFor="eom-permessiBalance">Permessi Ex.Fest. (h)</Label>
                                 <Input
                                     id="eom-permessiBalance"
                                     type="number"
-                                    step="0.5"
+                                    step="0.01"
                                     value={leaveBalanceForm.permessiBalance}
                                     onChange={(e) => setLeaveBalanceForm(prev => ({ ...prev, permessiBalance: e.target.value }))}
                                 />
@@ -6359,6 +6382,26 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                                     min="0"
                                     value={leaveBalanceForm.permessiMonthlyAccrual}
                                     onChange={(e) => setLeaveBalanceForm(prev => ({ ...prev, permessiMonthlyAccrual: e.target.value }))}
+                                />
+                            </div>
+                            <div className="space-y-1.5">
+                                <Label htmlFor="eom-rolBalance">Permessi ROL/PAR (h)</Label>
+                                <Input
+                                    id="eom-rolBalance"
+                                    type="number"
+                                    step="0.01"
+                                    value={leaveBalanceForm.rolBalance}
+                                    onChange={(e) => setLeaveBalanceForm(prev => ({ ...prev, rolBalance: e.target.value }))}
+                                />
+                            </div>
+                            <div className="space-y-1.5">
+                                <Label htmlFor="eom-bancaOreBalance">Banca Ore (h)</Label>
+                                <Input
+                                    id="eom-bancaOreBalance"
+                                    type="number"
+                                    step="0.01"
+                                    value={leaveBalanceForm.bancaOreBalance}
+                                    onChange={(e) => setLeaveBalanceForm(prev => ({ ...prev, bancaOreBalance: e.target.value }))}
                                 />
                             </div>
                         </div>

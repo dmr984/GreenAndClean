@@ -22,6 +22,9 @@ type Operator = {
     permessiBalance?: number;
     permessiMonthlyAccrual?: number;
     lastPermessiAccrualMonth?: string;
+    rolBalance?: number;
+    bancaOreBalance?: number;
+    leaveBalancePeriod?: string;
 };
 
 type Timbratura = {
@@ -170,12 +173,18 @@ export function AdminDashboard() {
                                             <div className="flex flex-col min-w-0 flex-1">
                                                 <span className='truncate font-semibold'>{`${operator.firstName} ${operator.lastName}`}</span>
                                                 <span className='text-xs text-muted-foreground truncate'>Codice: {operator.username}</span>
-                                                <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                                                    <span className="inline-flex items-center rounded bg-blue-500/10 text-blue-700 dark:text-blue-300 px-1.5 py-0.5 text-[10px] font-semibold">
+                                                <div className="flex flex-wrap items-center gap-1 mt-1" title={operator.leaveBalancePeriod ? `Aggiornato da busta paga: ${operator.leaveBalancePeriod}` : undefined}>
+                                                    <span className="inline-flex items-center rounded bg-rose-500/10 text-rose-700 dark:text-rose-300 px-1.5 py-0.5 text-[10px] font-semibold">
                                                         Ferie: {formatFerieHoursWithDays(operator.ferieBalance || 0, operator)}
                                                     </span>
-                                                    <span className="inline-flex items-center rounded bg-purple-500/10 text-purple-700 dark:text-purple-300 px-1.5 py-0.5 text-[10px] font-semibold">
-                                                        Permessi: {roundLeaveValue(operator.permessiBalance || 0)} h
+                                                    <span className="inline-flex items-center rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 text-[10px] font-semibold">
+                                                        Ex.Fest.: {roundLeaveValue(operator.permessiBalance || 0)} h
+                                                    </span>
+                                                    <span className="inline-flex items-center rounded bg-blue-500/10 text-blue-700 dark:text-blue-300 px-1.5 py-0.5 text-[10px] font-semibold">
+                                                        ROL/PAR: {roundLeaveValue(operator.rolBalance || 0)} h
+                                                    </span>
+                                                    <span className="inline-flex items-center rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 text-[10px] font-semibold">
+                                                        Banca Ore: {roundLeaveValue(operator.bancaOreBalance || 0)} h
                                                     </span>
                                                 </div>
                                             </div>

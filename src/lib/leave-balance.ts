@@ -9,6 +9,12 @@ export interface LeaveBalanceFields {
     permessiBalance?: number;
     permessiMonthlyAccrual?: number;
     lastPermessiAccrualMonth?: string;
+    rolBalance?: number;
+    bancaOreBalance?: number;
+    leaveBalanceSource?: string;
+    leaveBalancePeriod?: string;
+    leaveBalanceYM?: string;
+    leaveBalanceSyncedAt?: number;
 }
 
 export function roundLeaveValue(val: number): number {
@@ -192,12 +198,14 @@ export async function syncMonthlyLeaveAccrual(
 export async function adjustOperatorLeaveBalance(
     firestore: Firestore,
     operatorId: string,
-    delta: { ferieHours?: number; permessiHours?: number }
+    delta: { ferieHours?: number; permessiHours?: number; rolHours?: number; bancaOreHours?: number }
 ): Promise<void> {
     if (!firestore || !operatorId) return;
     const ferieDelta = roundLeaveValue(delta.ferieHours || 0);
     const permessiDelta = roundLeaveValue(delta.permessiHours || 0);
-    if (ferieDelta === 0 && permessiDelta === 0) return;
+    const rolDelta = roundLeaveValue(delta.rolHours || 0);
+    const bancaDelta = roundLeaveValue(delta.bancaOreHours || 0);
+    if (ferieDelta === 0 && permessiDelta === 0 && rolDelta === 0 && bancaDelta === 0) return;
 
     const opRef = doc(firestore, 'app-users', operatorId);
     await runTransaction(firestore, async (tx) => {
@@ -211,6 +219,12 @@ export async function adjustOperatorLeaveBalance(
         }
         if (permessiDelta !== 0) {
             patch.permessiBalance = roundLeaveValue((Number(data.permessiBalance) || 0) + permessiDelta);
+        }
+        if (rolDelta !== 0) {
+            patch.rolBalance = roundLeaveValue((Number(data.rolBalance) || 0) + rolDelta);
+        }
+        if (bancaDelta !== 0) {
+            patch.bancaOreBalance = roundLeaveValue((Number(data.bancaOreBalance) || 0) + bancaDelta);
         }
         tx.update(opRef, patch);
     });

@@ -99,6 +99,9 @@ type Operator = {
     permessiBalance?: number;
     permessiMonthlyAccrual?: number;
     lastPermessiAccrualMonth?: string;
+    rolBalance?: number;
+    bancaOreBalance?: number;
+    leaveBalancePeriod?: string;
 };
 
 export default function ManageOperatorsPage() {
@@ -145,6 +148,8 @@ export default function ManageOperatorsPage() {
     const [newFerieMonthlyAccrual, setNewFerieMonthlyAccrual] = useState<number | string>('0');
     const [newPermessiBalance, setNewPermessiBalance] = useState<number | string>('0');
     const [newPermessiMonthlyAccrual, setNewPermessiMonthlyAccrual] = useState<number | string>('0');
+    const [newRolBalance, setNewRolBalance] = useState<number | string>('0');
+    const [newBancaOreBalance, setNewBancaOreBalance] = useState<number | string>('0');
 
     const [editingOperatorCode, setEditingOperatorCode] = useState("");
     const [editingFirstName, setEditingFirstName] = useState("");
@@ -175,6 +180,8 @@ export default function ManageOperatorsPage() {
     const [editingFerieMonthlyAccrual, setEditingFerieMonthlyAccrual] = useState<number | string>('0');
     const [editingPermessiBalance, setEditingPermessiBalance] = useState<number | string>('0');
     const [editingPermessiMonthlyAccrual, setEditingPermessiMonthlyAccrual] = useState<number | string>('0');
+    const [editingRolBalance, setEditingRolBalance] = useState<number | string>('0');
+    const [editingBancaOreBalance, setEditingBancaOreBalance] = useState<number | string>('0');
 
     // Impostazioni WorkForce Monitor (App Titolare)
     const [isMonitorSettingsOpen, setIsMonitorSettingsOpen] = useState(false);
@@ -362,6 +369,8 @@ export default function ManageOperatorsPage() {
         const ferieAccrualVal = parseFloat(String(action === 'add' ? newFerieMonthlyAccrual : editingFerieMonthlyAccrual).replace(',', '.')) || 0;
         const permessiBalanceVal = parseFloat(String(action === 'add' ? newPermessiBalance : editingPermessiBalance).replace(',', '.')) || 0;
         const permessiAccrualVal = parseFloat(String(action === 'add' ? newPermessiMonthlyAccrual : editingPermessiMonthlyAccrual).replace(',', '.')) || 0;
+        const rolBalanceVal = parseFloat(String(action === 'add' ? newRolBalance : editingRolBalance).replace(',', '.')) || 0;
+        const bancaOreBalanceVal = parseFloat(String(action === 'add' ? newBancaOreBalance : editingBancaOreBalance).replace(',', '.')) || 0;
         const currentYM = getCurrentYearMonth();
 
         if (!firestore || !firstName.trim() || !lastName.trim() || !operatorCode.trim()) {
@@ -444,6 +453,8 @@ export default function ManageOperatorsPage() {
             ferieMonthlyAccrual: roundLeaveValue(ferieAccrualVal),
             permessiBalance: roundLeaveValue(permessiBalanceVal),
             permessiMonthlyAccrual: roundLeaveValue(permessiAccrualVal),
+            rolBalance: roundLeaveValue(rolBalanceVal),
+            bancaOreBalance: roundLeaveValue(bancaOreBalanceVal),
             lastFerieAccrualMonth: ferieAccrualVal > 0
                 ? ((action === 'edit' && selectedOperator?.lastFerieAccrualMonth) ? selectedOperator.lastFerieAccrualMonth : currentYM)
                 : (action === 'edit' ? selectedOperator?.lastFerieAccrualMonth : undefined),
@@ -493,6 +504,8 @@ export default function ManageOperatorsPage() {
                 setNewFerieMonthlyAccrual('0');
                 setNewPermessiBalance('0');
                 setNewPermessiMonthlyAccrual('0');
+                setNewRolBalance('0');
+                setNewBancaOreBalance('0');
               }).catch((error: any) => {
                 if (error.code === 'permission-denied') {
                      errorEmitter.emit('permission-error', new FirestorePermissionError({ operation: 'create', path: 'app-users', requestResourceData: operatorData }));
@@ -1015,12 +1028,22 @@ export default function ManageOperatorsPage() {
                                                 </div>
                                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                                     <div className="space-y-1.5">
-                                                        <Label htmlFor="new-permessiBalance">Permessi Residui (h)</Label>
-                                                        <Input id="new-permessiBalance" type="number" step="0.5" value={newPermessiBalance} onChange={(e) => setNewPermessiBalance(e.target.value)} placeholder="Es: 16" />
+                                                        <Label htmlFor="new-permessiBalance">Permessi Ex.Fest. (h)</Label>
+                                                        <Input id="new-permessiBalance" type="number" step="0.01" value={newPermessiBalance} onChange={(e) => setNewPermessiBalance(e.target.value)} placeholder="Es: 34.86" />
                                                     </div>
                                                     <div className="space-y-1.5">
                                                         <Label htmlFor="new-permessiAccrual">Maturazione Permessi (h/mese)</Label>
                                                         <Input id="new-permessiAccrual" type="number" step="0.5" min="0" value={newPermessiMonthlyAccrual} onChange={(e) => setNewPermessiMonthlyAccrual(e.target.value)} placeholder="Es: 4" />
+                                                    </div>
+                                                </div>
+                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                                    <div className="space-y-1.5">
+                                                        <Label htmlFor="new-rolBalance">Permessi ROL/PAR (h)</Label>
+                                                        <Input id="new-rolBalance" type="number" step="0.01" value={newRolBalance} onChange={(e) => setNewRolBalance(e.target.value)} placeholder="Es: 23.08" />
+                                                    </div>
+                                                    <div className="space-y-1.5">
+                                                        <Label htmlFor="new-bancaOreBalance">Banca Ore (h)</Label>
+                                                        <Input id="new-bancaOreBalance" type="number" step="0.01" value={newBancaOreBalance} onChange={(e) => setNewBancaOreBalance(e.target.value)} placeholder="Es: 18.69" />
                                                     </div>
                                                 </div>
                                             </div>
@@ -1279,12 +1302,18 @@ export default function ManageOperatorsPage() {
                                                     </div>
                                                 </TableCell>
                                                 <TableCell>{`${operator.firstName} ${operator.lastName}`}
-                                                    <div className="flex flex-wrap gap-1 mt-1">
-                                                        <span className="inline-flex items-center rounded bg-blue-500/10 text-blue-700 dark:text-blue-300 px-1.5 py-0.5 text-[10px] font-semibold">
+                                                    <div className="flex flex-wrap gap-1 mt-1" title={operator.leaveBalancePeriod ? `Aggiornato da busta paga: ${operator.leaveBalancePeriod}` : undefined}>
+                                                        <span className="inline-flex items-center rounded bg-rose-500/10 text-rose-700 dark:text-rose-300 px-1.5 py-0.5 text-[10px] font-semibold">
                                                             Ferie: {formatFerieHoursWithDays(operator.ferieBalance || 0, operator)}{operator.ferieMonthlyAccrual ? ` (+${operator.ferieMonthlyAccrual}h/m)` : ''}
                                                         </span>
-                                                        <span className="inline-flex items-center rounded bg-purple-500/10 text-purple-700 dark:text-purple-300 px-1.5 py-0.5 text-[10px] font-semibold">
-                                                            Permessi: {roundLeaveValue(operator.permessiBalance || 0)} h{operator.permessiMonthlyAccrual ? ` (+${operator.permessiMonthlyAccrual}/m)` : ''}
+                                                        <span className="inline-flex items-center rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 text-[10px] font-semibold">
+                                                            Ex.Fest.: {roundLeaveValue(operator.permessiBalance || 0)} h{operator.permessiMonthlyAccrual ? ` (+${operator.permessiMonthlyAccrual}/m)` : ''}
+                                                        </span>
+                                                        <span className="inline-flex items-center rounded bg-blue-500/10 text-blue-700 dark:text-blue-300 px-1.5 py-0.5 text-[10px] font-semibold">
+                                                            ROL/PAR: {roundLeaveValue(operator.rolBalance || 0)} h
+                                                        </span>
+                                                        <span className="inline-flex items-center rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 text-[10px] font-semibold">
+                                                            Banca Ore: {roundLeaveValue(operator.bancaOreBalance || 0)} h
                                                         </span>
                                                     </div>
                                                 </TableCell>
@@ -1360,6 +1389,8 @@ export default function ManageOperatorsPage() {
                                                         setEditingFerieMonthlyAccrual(operator.ferieMonthlyAccrual ?? 0);
                                                         setEditingPermessiBalance(operator.permessiBalance ?? 0);
                                                         setEditingPermessiMonthlyAccrual(operator.permessiMonthlyAccrual ?? 0);
+                                                        setEditingRolBalance(operator.rolBalance ?? 0);
+                                                        setEditingBancaOreBalance(operator.bancaOreBalance ?? 0);
                                                         setIsEditDialogOpen(true);
                                                     }}>
                                                         <Pencil className="h-4 w-4" />
@@ -1466,12 +1497,22 @@ export default function ManageOperatorsPage() {
                                     </div>
                                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                         <div className="space-y-1.5">
-                                            <Label htmlFor="edit-permessiBalance">Permessi Residui (h)</Label>
-                                            <Input id="edit-permessiBalance" type="number" step="0.5" value={editingPermessiBalance} onChange={(e) => setEditingPermessiBalance(e.target.value)} placeholder="Es: 16" />
+                                            <Label htmlFor="edit-permessiBalance">Permessi Ex.Fest. (h)</Label>
+                                            <Input id="edit-permessiBalance" type="number" step="0.01" value={editingPermessiBalance} onChange={(e) => setEditingPermessiBalance(e.target.value)} placeholder="Es: 34.86" />
                                         </div>
                                         <div className="space-y-1.5">
                                             <Label htmlFor="edit-permessiAccrual">Maturazione Permessi (h/mese)</Label>
                                             <Input id="edit-permessiAccrual" type="number" step="0.5" min="0" value={editingPermessiMonthlyAccrual} onChange={(e) => setEditingPermessiMonthlyAccrual(e.target.value)} placeholder="Es: 4" />
+                                        </div>
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div className="space-y-1.5">
+                                            <Label htmlFor="edit-rolBalance">Permessi ROL/PAR (h)</Label>
+                                            <Input id="edit-rolBalance" type="number" step="0.01" value={editingRolBalance} onChange={(e) => setEditingRolBalance(e.target.value)} placeholder="Es: 23.08" />
+                                        </div>
+                                        <div className="space-y-1.5">
+                                            <Label htmlFor="edit-bancaOreBalance">Banca Ore (h)</Label>
+                                            <Input id="edit-bancaOreBalance" type="number" step="0.01" value={editingBancaOreBalance} onChange={(e) => setEditingBancaOreBalance(e.target.value)} placeholder="Es: 18.69" />
                                         </div>
                                     </div>
                                 </div>

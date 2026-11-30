@@ -44,6 +44,8 @@ type Operator = {
     hourlyRate?: number;
     ferieBalance?: number;
     permessiBalance?: number;
+    rolBalance?: number;
+    bancaOreBalance?: number;
 };
 
 
@@ -318,18 +320,28 @@ export function RequestForm({ userId, onFinished, role }: RequestFormProps) {
                                             </div>
                                         );
                                     })() : (
-                                        <div className="flex flex-wrap items-center justify-between gap-2">
-                                            <span>
-                                                Permessi disponibili: <strong className="text-purple-600 dark:text-purple-400">{Math.round((Number(operator.permessiBalance) || 0) * 100) / 100} h</strong>
-                                            </span>
-                                            {!deductOvertimeValue && Number(selectedHoursValue) > 0 && (
-                                                <span className="text-muted-foreground">
-                                                    Dopo questa richiesta:{' '}
-                                                    <strong className={((Number(operator.permessiBalance) || 0) - (Number(selectedHoursValue) || 0) * Math.max(1, selectedDatesValue?.length || 1)) < 0 ? 'text-destructive' : 'text-foreground'}>
-                                                        {Math.round(((Number(operator.permessiBalance) || 0) - (Number(selectedHoursValue) || 0) * Math.max(1, selectedDatesValue?.length || 1)) * 100) / 100} h
-                                                    </strong>
-                                                </span>
-                                            )}
+                                        <div className="flex flex-col gap-1">
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <span>
+                                                        Ex.Fest.: <strong className="text-amber-600 dark:text-amber-400">{Math.round((Number(operator.permessiBalance) || 0) * 100) / 100} h</strong>
+                                                    </span>
+                                                    <span>
+                                                        ROL/PAR: <strong className="text-blue-600 dark:text-blue-400">{Math.round((Number(operator.rolBalance) || 0) * 100) / 100} h</strong>
+                                                    </span>
+                                                    <span>
+                                                        Banca Ore: <strong className="text-emerald-600 dark:text-emerald-400">{Math.round((Number(operator.bancaOreBalance) || 0) * 100) / 100} h</strong>
+                                                    </span>
+                                                </div>
+                                                {!deductOvertimeValue && Number(selectedHoursValue) > 0 && (
+                                                    <span className="text-muted-foreground">
+                                                        Dopo questa richiesta (Ex.Fest.):{' '}
+                                                        <strong className={((Number(operator.permessiBalance) || 0) - (Number(selectedHoursValue) || 0) * Math.max(1, selectedDatesValue?.length || 1)) < 0 ? 'text-destructive' : 'text-foreground'}>
+                                                            {Math.round(((Number(operator.permessiBalance) || 0) - (Number(selectedHoursValue) || 0) * Math.max(1, selectedDatesValue?.length || 1)) * 100) / 100} h
+                                                        </strong>
+                                                    </span>
+                                                )}
+                                            </div>
                                         </div>
                                     )}
                                 </div>
