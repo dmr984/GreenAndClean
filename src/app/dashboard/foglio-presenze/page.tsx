@@ -124,6 +124,34 @@ export default function FoglioPresenzePage() {
 
     const visibleOperators = operators.filter(op => selectedOperatorIds.includes(op.id));
 
+    const applySinglePagePrintZoom = () => {
+        const sheet = document.querySelector('.attendance-sheet') as HTMLElement | null;
+        if (!sheet) return;
+        // A4 landscape (297mm x 210mm) con margini 3mm -> area utile ~1099px x 771px (96dpi).
+        // Usiamo soglie prudenziali (1085 x 735) per evitare qualsiasi sforamento su pagina 2.
+        sheet.style.removeProperty('--print-zoom');
+        const measuredHeight = sheet.scrollHeight || sheet.getBoundingClientRect().height;
+        const measuredWidth = sheet.scrollWidth || sheet.getBoundingClientRect().width;
+        const scaleH = measuredHeight > 0 ? 735 / measuredHeight : 1;
+        const scaleW = measuredWidth > 0 ? 1085 / measuredWidth : 1;
+        const zoomFactor = Math.max(0.35, Math.min(1, scaleH, scaleW));
+        sheet.style.setProperty('--print-zoom', zoomFactor.toFixed(4));
+    };
+
+    useEffect(() => {
+        const onBeforePrint = () => applySinglePagePrintZoom();
+        const onAfterPrint = () => {
+            const sheet = document.querySelector('.attendance-sheet') as HTMLElement | null;
+            if (sheet) sheet.style.removeProperty('--print-zoom');
+        };
+        window.addEventListener('beforeprint', onBeforePrint);
+        window.addEventListener('afterprint', onAfterPrint);
+        return () => {
+            window.removeEventListener('beforeprint', onBeforePrint);
+            window.removeEventListener('afterprint', onAfterPrint);
+        };
+    }, []);
+
     const handlePrint = () => {
         const monthNum = format(currentMonth, 'MM');
         const year = format(currentMonth, 'yyyy');
@@ -140,6 +168,7 @@ export default function FoglioPresenzePage() {
         document.title = printTitle;
         const shieldEl = document.getElementById('anti-screenshot-styles');
         if (shieldEl) shieldEl.remove();
+        applySinglePagePrintZoom();
         window.print();
         setTimeout(() => {
             document.title = prevTitle;
@@ -447,7 +476,7 @@ export default function FoglioPresenzePage() {
                 }
                 @page { 
                     size: A4 landscape !important; 
-                    margin: 5mm !important; 
+                    margin: 3mm !important; 
                 }
                 @media print {
                     *, *::before, *::after {
@@ -505,7 +534,9 @@ export default function FoglioPresenzePage() {
                         padding: 0 !important;
                         overflow: visible !important;
                         transform: none !important;
-                        zoom: normal !important;
+                        zoom: var(--print-zoom, 1) !important;
+                        page-break-inside: avoid !important;
+                        break-inside: avoid !important;
                         background: white !important;
                         border: none !important;
                         box-shadow: none !important;
