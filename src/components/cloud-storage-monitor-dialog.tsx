@@ -197,7 +197,7 @@ export function CloudStorageMonitorDialog({ open, onOpenChange }: CloudStorageMo
   const { toast } = useToast();
 
   const currentYear = new Date().getFullYear();
-  const availableYears = Array.from({ length: 17 }, (_, idx) => 2024 + idx); // 2024..2040
+  const availableYears = Array.from({ length: 21 }, (_, idx) => 2020 + idx); // 2020..2040
 
   const [stats, setStats] = useState<CloudStats | null>(null);
   const [isLoadingStats, setIsLoadingStats] = useState(false);
@@ -880,7 +880,7 @@ export function CloudStorageMonitorDialog({ open, onOpenChange }: CloudStorageMo
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t">
             <div className="flex flex-wrap gap-2">
               <a
-                href={`https://console.firebase.google.com/project/${PROJECT_ID}/firestore/databases/-default-/usage`}
+                href={`https://console.firebase.google.com/project/${PROJECT_ID}/firestore/databases/-default-/usage?authuser=franz984.marino@gmail.com`}
                 target="_blank"
                 rel="noopener noreferrer"
               >
@@ -890,7 +890,7 @@ export function CloudStorageMonitorDialog({ open, onOpenChange }: CloudStorageMo
                 </Button>
               </a>
               <a
-                href="https://console.cloud.google.com/billing"
+                href="https://console.cloud.google.com/billing?authuser=franz984.marino@gmail.com"
                 target="_blank"
                 rel="noopener noreferrer"
               >

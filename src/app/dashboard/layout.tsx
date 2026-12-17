@@ -167,7 +167,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                           <Button variant="ghost" className="justify-start gap-2 w-full" onClick={() => { setIsCloudMonitorOpen(true); setIsSidebarOpen(false); }}>
                               <Cloud className="h-5 w-5" /> Spazio Cloud &amp; Pulizia
                           </Button>
-                          <a href="https://console.firebase.google.com/project/studio-9716245358-f94b8/usage" target="_blank" rel="noopener noreferrer" className="w-full">
+                          <a href="https://console.firebase.google.com/project/studio-9716245358-f94b8/usage?authuser=franz984.marino@gmail.com" target="_blank" rel="noopener noreferrer" className="w-full">
                               <Button variant='ghost' className="justify-start gap-2 w-full" onClick={() => setIsSidebarOpen(false)}>
                                   <ExternalLink className="h-5 w-5" /> Utilizzo e Fatturazione
                               </Button>
