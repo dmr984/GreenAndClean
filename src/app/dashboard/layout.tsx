@@ -2,7 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { ArrowLeft, Menu, LogOut, Users, Home, Loader2, Calendar, Plane, Settings, ListChecks, Circle, Calculator, Video, CalendarDays, ExternalLink, FileText, LayoutList } from 'lucide-react';
+import { ArrowLeft, Menu, LogOut, Users, Home, Loader2, Calendar, Plane, Settings, ListChecks, Circle, Calculator, Video, CalendarDays, ExternalLink, FileText, LayoutList, Cloud } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import Image from 'next/image';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
@@ -14,6 +14,7 @@ import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import { ChangeCodeDialog } from '@/components/change-code-dialog';
 import { NotificationBell } from '@/components/notification-bell';
+import { CloudStorageMonitorDialog, runDailyNotificationAutoPruneIfNeeded } from '@/components/cloud-storage-monitor-dialog';
 
 type Operator = {
   id: string;
@@ -29,7 +30,14 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const router = useRouter();
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isCloudMonitorOpen, setIsCloudMonitorOpen] = useState(false);
   const [operators, setOperators] = useState<Operator[]>([]);
+
+  useEffect(() => {
+    if (user?.role === 'admin' && firestore) {
+      runDailyNotificationAutoPruneIfNeeded(firestore).catch(() => {});
+    }
+  }, [user, firestore]);
 
   useEffect(() => {
     if (user?.role === 'admin' && firestore) {
@@ -155,11 +163,16 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                       <Settings className="h-5 w-5" /> Impostazioni
                    </Button>
                     {user?.role === 'admin' && (
-                        <a href="https://console.firebase.google.com/project/studio-9716245358-f94b8/usage" target="_blank" rel="noopener noreferrer" className="w-full">
-                            <Button variant='ghost' className="justify-start gap-2 w-full" onClick={() => setIsSidebarOpen(false)}>
-                                <ExternalLink className="h-5 w-5" /> Utilizzo e Fatturazione
-                            </Button>
-                        </a>
+                        <>
+                          <Button variant="ghost" className="justify-start gap-2 w-full" onClick={() => { setIsCloudMonitorOpen(true); setIsSidebarOpen(false); }}>
+                              <Cloud className="h-5 w-5" /> Spazio Cloud &amp; Pulizia
+                          </Button>
+                          <a href="https://console.firebase.google.com/project/studio-9716245358-f94b8/usage" target="_blank" rel="noopener noreferrer" className="w-full">
+                              <Button variant='ghost' className="justify-start gap-2 w-full" onClick={() => setIsSidebarOpen(false)}>
+                                  <ExternalLink className="h-5 w-5" /> Utilizzo e Fatturazione
+                              </Button>
+                          </a>
+                        </>
                     )}
                     <Button variant="ghost" className="justify-start gap-2 w-full" onClick={handleLogout}>
                       <LogOut className="h-5 w-5" /> Esci
@@ -183,7 +196,19 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             </Link>
           </div>
 
-          <div className="flex justify-end items-center gap-2 sm:gap-4 shrink-0">
+          <div className="flex justify-end items-center gap-1.5 sm:gap-3 shrink-0">
+             {user?.role === 'admin' && (
+               <Button
+                 variant="outline"
+                 size="sm"
+                 onClick={() => setIsCloudMonitorOpen(true)}
+                 className="h-8 px-2 sm:px-3 gap-1.5 text-xs font-medium"
+                 title="Monitora Spazio Cloud Firestore e Pulizia Automatica"
+               >
+                 <Cloud className="h-4 w-4 text-primary" />
+                 <span className="hidden sm:inline">Spazio Cloud</span>
+               </Button>
+             )}
              {user?.role === 'admin' && <NotificationBell />}
           </div>
         </header>
@@ -192,6 +217,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         </main>
     </div>
     <ChangeCodeDialog isOpen={isSettingsOpen} onOpenChange={setIsSettingsOpen} userId={user?.id || null} role={user?.role} />
+    {user?.role === 'admin' && (
+      <CloudStorageMonitorDialog open={isCloudMonitorOpen} onOpenChange={setIsCloudMonitorOpen} />
+    )}
     </>
   );
 }
