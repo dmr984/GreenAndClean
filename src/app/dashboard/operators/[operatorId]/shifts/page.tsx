@@ -6536,7 +6536,7 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
             </Dialog>
 
             <AlertDialog open={!!requestToApprove} onOpenChange={(open) => !open && setRequestToApprove(null)}>
-                <AlertDialogContent>
+                <AlertDialogContent className="w-full max-w-[calc(100vw-2rem)] sm:max-w-2xl md:max-w-3xl p-6">
                     <AlertDialogHeader>
                         <AlertDialogTitle className="flex items-center gap-2">
                             <CheckCircle className="h-5 w-5 text-green-600" /> 
@@ -6566,7 +6566,7 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                         />
                     </div>
 
-                    <AlertDialogFooter className="flex-col sm:flex-row gap-2">
+                    <AlertDialogFooter className="flex-col sm:flex-row sm:flex-wrap justify-end gap-2">
                         <AlertDialogCancel>Annulla</AlertDialogCancel>
                         {requestToApprove && requestToApprove.type !== 'festivita' && (
                             <Button
@@ -6620,7 +6620,7 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
 
             {/* Dialog Approvazione Massiva Selezionate */}
             <AlertDialog open={isBatchApprovalOpen} onOpenChange={setIsBatchApprovalOpen}>
-                <AlertDialogContent>
+                <AlertDialogContent className="w-full max-w-[calc(100vw-2rem)] sm:max-w-2xl md:max-w-3xl p-6">
                     <AlertDialogHeader>
                         <AlertDialogTitle className="flex items-center gap-2">
                             <CheckCircle className="h-5 w-5 text-green-600" />
@@ -6650,7 +6650,7 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                         />
                     </div>
 
-                    <AlertDialogFooter className="flex-col sm:flex-row gap-2">
+                    <AlertDialogFooter className="flex-col sm:flex-row sm:flex-wrap justify-end gap-2">
                         <AlertDialogCancel disabled={isBatchApproving}>Annulla</AlertDialogCancel>
                         {pendingRequests.filter(r => selectedRequestIds.has(r.id)).every(r => r.type === 'malattia') ? (
                             <AlertDialogAction
