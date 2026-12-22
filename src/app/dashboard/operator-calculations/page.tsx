@@ -7,6 +7,7 @@ import { useFirestore, FirestorePermissionError, errorEmitter } from '@/firebase
 import { collection, query, where, Timestamp, getDocs, onSnapshot, doc, setDoc, getDoc, writeBatch } from 'firebase/firestore';
 import { Loader2, Printer, Download, Euro, Trash2, Pencil, Plus, ChevronLeft, ChevronRight, AlertTriangle, Briefcase, Plane, Stethoscope, UserCheck, RefreshCw, Banknote } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardContent, CardDescription } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { format, startOfMonth, endOfMonth as dfnsEndOfMonth, subMonths, addMonths } from 'date-fns';
 import { it } from 'date-fns/locale';
@@ -595,7 +596,7 @@ const OperatorCalculationsPage = () => {
                                     : summaryData?.ordinaryWorkedDays || 0;
 
                                 return (
-                                    <AccordionItem key={op.id} value={op.id} className={cn("border rounded-xl bg-card text-card-foreground shadow-sm overflow-hidden", isCompact && "border-primary/20 bg-muted/10")}>
+                                    <AccordionItem key={op.id} value={op.id} className={cn("border rounded-xl bg-card text-card-foreground shadow-sm overflow-hidden", isCompact && "border-primary/20 bg-muted/10", Number(finalMalattiaDays) > 0 && "border-red-500/50")}>
                                         <div className={cn("flex flex-col sm:flex-row items-start sm:items-center justify-between p-6", isCompact && "py-4")}>
                                             <div className="flex items-center gap-4 w-full sm:w-auto">
                                                 <Checkbox
@@ -605,7 +606,16 @@ const OperatorCalculationsPage = () => {
                                                 />
                                                 <AccordionTrigger className="py-0 hover:no-underline [&>svg]:ml-3 flex-1 sm:flex-none justify-start text-left">
                                                     <div className="flex flex-col">
-                                                        <span className="text-lg font-semibold">{op.firstName} {op.lastName}</span>
+                                                        <div className="flex flex-wrap items-center gap-2">
+                                                            <span className={cn("text-lg font-semibold", Number(finalMalattiaDays) > 0 && "text-red-600 dark:text-red-400")}>
+                                                                {op.firstName} {op.lastName}
+                                                            </span>
+                                                            {Number(finalMalattiaDays) > 0 && (
+                                                                <Badge variant="destructive" className="text-[11px] font-bold">
+                                                                    🤒 Malattia: {finalMalattiaDays} gg
+                                                                </Badge>
+                                                            )}
+                                                        </div>
                                                         {!isCompact && <span className="text-sm text-muted-foreground font-normal">Codice: {op.username}</span>}
                                                     </div>
                                                 </AccordionTrigger>

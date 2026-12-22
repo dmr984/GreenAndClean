@@ -759,7 +759,7 @@ const MonthlyReportPage = () => {
                                     const finalOrdinaryWorkedDays = override?.ordinaryWorkedDays !== undefined ? override.ordinaryWorkedDays : defaultOrdinaryWorkedDays;
 
                                     return (
-                                        <Card key={op.id} className={cn(isCompact && "border-primary/20 bg-muted/10")}>
+                                        <Card key={op.id} className={cn(isCompact && "border-primary/20 bg-muted/10", Number(finalMalattiaDays) > 0 && "border-red-500/50")}>
                                             <CardHeader className={cn(isCompact && "py-3")}>
                                                 <div className='flex justify-between items-start'>
                                                     <div className="flex items-center gap-4">
@@ -769,7 +769,16 @@ const MonthlyReportPage = () => {
                                                             onCheckedChange={(checked) => handleSelectOperator(op.id, Boolean(checked))}
                                                         />
                                                         <Link href={`/dashboard/operators/${op.id}/shifts?tab=report`}>
-                                                            <CardTitle className="hover:underline text-lg">{op.firstName} {op.lastName}</CardTitle>
+                                                            <div className="flex flex-wrap items-center gap-2">
+                                                                <CardTitle className={cn("hover:underline text-lg", Number(finalMalattiaDays) > 0 && "text-red-600 dark:text-red-400")}>
+                                                                    {op.firstName} {op.lastName}
+                                                                </CardTitle>
+                                                                {Number(finalMalattiaDays) > 0 && (
+                                                                    <Badge variant="destructive" className="text-[11px] font-bold">
+                                                                        🤒 Malattia: {finalMalattiaDays} gg
+                                                                    </Badge>
+                                                                )}
+                                                            </div>
                                                             {!isCompact && <CardDescription>Codice: {op.username}</CardDescription>}
                                                         </Link>
                                                     </div>

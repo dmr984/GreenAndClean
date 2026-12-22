@@ -355,6 +355,7 @@ export default function ShiftApprovalPage() {
     const [isAbsenceDialogOpen, setIsAbsenceDialogOpen] = useState(false);
     const [isSavingAbsence, setIsSavingAbsence] = useState(false);
     const [requestsLoaded, setRequestsLoaded] = useState(false);
+    const [shiftsLoaded, setShiftsLoaded] = useState(false);
     const [isLeaveBalanceDialogOpen, setIsLeaveBalanceDialogOpen] = useState(false);
     const [isSavingLeaveBalance, setIsSavingLeaveBalance] = useState(false);
     const [leaveBalanceForm, setLeaveBalanceForm] = useState({
@@ -366,6 +367,7 @@ export default function ShiftApprovalPage() {
         bancaOreBalance: '0',
     });
     const ensuredHolidaysRef = React.useRef<Set<string>>(new Set());
+    const ensuredAbsencesRef = React.useRef<Set<string>>(new Set());
     const [festivitaDialogState, setFestivitaDialogState] = useState<{
         request: Request;
         date: Date;
@@ -700,6 +702,7 @@ export default function ShiftApprovalPage() {
             });
             
             setAllShifts(combinedShifts);
+            setShiftsLoaded(true);
             setIsLoading(false);
 
             // 5. Update orphan detection
@@ -756,13 +759,12 @@ export default function ShiftApprovalPage() {
         }
     }, [firestore, operatorId, toast, operator]);
 
-    // Auto-generazione richieste in sospeso per le Festività Nazionali Italiane (attiva per Test 1 in fase di test)
+    // Auto-generazione richieste in sospeso per le Festività Nazionali Italiane (dal 21/12/2026 in poi, per tutti gli operatori)
     useEffect(() => {
         if (!firestore || !operatorId || !operator || !requestsLoaded || !currentMonth) return;
 
-        const isTestOperator = `${operator.firstName || ''} ${operator.lastName || ''} ${operator.username || ''}`.toLowerCase().includes('test');
-        if (!isTestOperator) return;
-
+        const AUTO_START_DATE = startOfDay(new Date(2026, 11, 21)); // 21 Dicembre 2026 (da ieri in poi)
+        const maxHolidayDate = endOfMonth(new Date());
         const monthStart = startOfMonth(currentMonth);
         const monthEnd = endOfMonth(currentMonth);
         const holidays = getHolidaysInInterval(monthStart, monthEnd);
@@ -771,7 +773,11 @@ export default function ShiftApprovalPage() {
         const empStartDate = parseEmploymentStartDate((operator as any).employmentStartDate);
 
         holidays.forEach(async (holiday) => {
-            if (empStartDate && isBefore(startOfDay(holiday.date), startOfDay(empStartDate))) {
+            const hDay = startOfDay(holiday.date);
+            if (isBefore(hDay, AUTO_START_DATE) || hDay > maxHolidayDate) {
+                return;
+            }
+            if (empStartDate && isBefore(hDay, startOfDay(empStartDate))) {
                 return;
             }
             const dateStr = format(holiday.date, 'yyyy-MM-dd');
@@ -835,6 +841,84 @@ export default function ShiftApprovalPage() {
             }
         });
     }, [firestore, operatorId, operator, requestsLoaded, currentMonth, allRequests]);
+
+    // Auto-generazione richieste di assenza in sospeso per operatori con turni fissi assegnati (es. Lun-Ven)
+    // quando non hanno timbrato in un giorno lavorativo passato (dal 21/12/2026 in poi) senza malattia/ferie/permessi.
+    useEffect(() => {
+        if (!firestore || !operatorId || !operator || !requestsLoaded || !shiftsLoaded || !currentMonth) return;
+
+        // Escludi operatori con orario variabile (Monte Ore settimanale/mensile)
+        if (operator.scheduleType === 'monthly' || operator.scheduleType === 'weekly') return;
+        if (!operator.workSchedule || Object.keys(operator.workSchedule).length === 0) return;
+
+        const AUTO_START_DATE = startOfDay(new Date(2026, 11, 21)); // 21 Dicembre 2026 (da ieri in poi)
+        const todayStart = startOfDay(new Date());
+        const monthStart = startOfMonth(currentMonth);
+        const monthEnd = endOfMonth(currentMonth);
+        const empStartDate = parseEmploymentStartDate((operator as any).employmentStartDate);
+
+        const daysInMonth = eachDayOfInterval({ start: monthStart, end: monthEnd });
+        daysInMonth.forEach(async (day) => {
+            const dStart = startOfDay(day);
+            // Solo giorni dal 21/12/2026 in poi e strettamente precedenti ad oggi
+            if (isBefore(dStart, AUTO_START_DATE) || dStart >= todayStart) return;
+            if (empStartDate && isBefore(dStart, startOfDay(empStartDate))) return;
+            if (isPublicHoliday(day)) return;
+
+            const sched = getScheduleForDate(operator, day);
+            if (!sched || (sched.totalHours || 0) <= 0) return;
+
+            const dateStr = format(day, 'yyyy-MM-dd');
+            const docId = `assenza_${dateStr}`;
+
+            if (ensuredAbsencesRef.current.has(docId)) return;
+            if (typeof window !== 'undefined' && localStorage.getItem(`deleted_${operatorId}_${docId}`) === 'true') {
+                ensuredAbsencesRef.current.add(docId);
+                return;
+            }
+
+            const hasShiftOnDay = (allShifts || []).some(s => {
+                if (s.status === 'rifiutato') return false;
+                const firstTs = s.events?.[0]?.timestamp?.toDate ? s.events[0].timestamp.toDate() : null;
+                return firstTs ? isSameDay(firstTs, day) : false;
+            });
+            if (hasShiftOnDay) return;
+
+            const hasRequestOnDay = (allRequests || []).some(r => {
+                if (r.id === docId) return true;
+                const rStart = r.startDate?.toDate ? startOfDay(r.startDate.toDate()) : null;
+                const rEnd = r.endDate?.toDate ? endOfDay(r.endDate.toDate()) : (rStart ? endOfDay(rStart) : null);
+                if (!rStart || !rEnd) return false;
+                return dStart >= rStart && dStart <= rEnd;
+            });
+            if (hasRequestOnDay) {
+                ensuredAbsencesRef.current.add(docId);
+                return;
+            }
+
+            ensuredAbsencesRef.current.add(docId);
+
+            try {
+                const docRef = doc(firestore, `app-users/${operatorId}/requests`, docId);
+                const snap = await getDoc(docRef);
+                if (!snap.exists()) {
+                    await setDoc(docRef, {
+                        type: 'assenza',
+                        status: 'in_attesa',
+                        isPaid: false,
+                        startDate: Timestamp.fromDate(dStart),
+                        endDate: Timestamp.fromDate(endOfDay(day)),
+                        hours: sched.totalHours,
+                        reason: 'Assenza automatica (mancata timbratura su turno assegnato)',
+                        createdAt: Timestamp.fromDate(dStart),
+                        viewedByOperator: true,
+                    });
+                }
+            } catch (err) {
+                console.error('Errore generazione automatica richiesta assenza:', err);
+            }
+        });
+    }, [firestore, operatorId, operator, requestsLoaded, shiftsLoaded, currentMonth, allShifts, allRequests]);
 
     const { pendingShifts } = useMemo(() => {
         const pending = allShifts.filter(s => 
@@ -2547,6 +2631,14 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
             const dStr = reqObj?.startDate?.toDate ? format(reqObj.startDate.toDate(), 'yyyy-MM-dd') : idToDelete.replace('festivita_', '');
             const autoDocId = `festivita_${dStr}`;
             ensuredHolidaysRef.current.add(autoDocId);
+            if (typeof window !== 'undefined') {
+                localStorage.setItem(`deleted_${operatorId}_${autoDocId}`, 'true');
+            }
+        }
+        if (reqObj?.type === 'assenza' || idToDelete.startsWith('assenza_')) {
+            const dStr = reqObj?.startDate?.toDate ? format(reqObj.startDate.toDate(), 'yyyy-MM-dd') : idToDelete.replace('assenza_', '');
+            const autoDocId = `assenza_${dStr}`;
+            ensuredAbsencesRef.current.add(autoDocId);
             if (typeof window !== 'undefined') {
                 localStorage.setItem(`deleted_${operatorId}_${autoDocId}`, 'true');
             }
@@ -4589,22 +4681,22 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                                             icon={UserCheck}
                                             className="bg-purple-500/5 border-purple-500/20"
                                         />
-                                        <SummaryCard 
-                                            title="Malattia" 
-                                            value={`${finalMalattiaDays} GG`} 
+                                        <SummaryCard
+                                            title="Malattia"
+                                            value={`${finalMalattiaDays} GG`}
                                             cost={malattiaCost.toLocaleString('it-IT', { style: 'currency', currency: 'EUR' })}
                                             subtext={`Ore totali: ${(monthlySummary.malattiaDays || 0) * 8}h effettuate`}
                                             icon={Stethoscope}
-                                            className="bg-rose-500/5 border-rose-500/20"
+                                            className={finalMalattiaDays > 0 ? "bg-red-500/10 border-red-500/40 text-red-700 dark:text-red-400" : "bg-rose-500/5 border-rose-500/20"}
                                         />
-                                        <SummaryCard 
-                                            title="Assenze" 
-                                            value={`${finalAbsenceDays} GG`} 
+                                        <SummaryCard
+                                            title="Assenze"
+                                            value={`${finalAbsenceDays} GG`}
                                             cost="Non retribuite"
-                                            costClassName="text-base text-muted-foreground font-semibold"
+                                            costClassName={cn("text-base font-semibold", finalAbsenceDays > 0 ? "text-red-600 dark:text-red-400" : "text-muted-foreground")}
                                             subtext="Giorni di assenza registrati"
                                             icon={AlertTriangle}
-                                            className="bg-red-500/5 border-red-500/20"
+                                            className={finalAbsenceDays > 0 ? "bg-red-500/10 border-red-500/40" : "bg-red-500/5 border-red-500/20"}
                                         />
                                         {anticipiAmount > 0 && (
                                             <SummaryCard 
