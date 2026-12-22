@@ -356,6 +356,7 @@ export default function ShiftApprovalPage() {
     const [isSavingAbsence, setIsSavingAbsence] = useState(false);
     const [requestsLoaded, setRequestsLoaded] = useState(false);
     const [shiftsLoaded, setShiftsLoaded] = useState(false);
+    const [rawClockingDates, setRawClockingDates] = useState<Set<string>>(new Set());
     const [isLeaveBalanceDialogOpen, setIsLeaveBalanceDialogOpen] = useState(false);
     const [isSavingLeaveBalance, setIsSavingLeaveBalance] = useState(false);
     const [leaveBalanceForm, setLeaveBalanceForm] = useState({
@@ -701,6 +702,13 @@ export default function ShiftApprovalPage() {
                 return dateB - dateA;
             });
             
+            const clockingDatesSet = new Set<string>();
+            allClockings.forEach(e => {
+                if (e.status !== 'rifiutata' && e.timestamp?.toDate) {
+                    clockingDatesSet.add(format(e.timestamp.toDate(), 'yyyy-MM-dd'));
+                }
+            });
+            setRawClockingDates(clockingDatesSet);
             setAllShifts(combinedShifts);
             setShiftsLoaded(true);
             setIsLoading(false);
@@ -759,12 +767,12 @@ export default function ShiftApprovalPage() {
         }
     }, [firestore, operatorId, toast, operator]);
 
-    // Auto-generazione richieste in sospeso per le Festività Nazionali Italiane (dal 21/12/2026 in poi, per tutti gli operatori)
+    // Auto-generazione richieste in sospeso per le Festività Nazionali Italiane (dal 21/12/2026 in poi, SOLO dopo che il giorno è passato)
     useEffect(() => {
         if (!firestore || !operatorId || !operator || !requestsLoaded || !currentMonth) return;
 
-        const AUTO_START_DATE = startOfDay(new Date(2026, 11, 21)); // 21 Dicembre 2026 (da ieri in poi)
-        const maxHolidayDate = endOfMonth(new Date());
+        const AUTO_START_DATE = startOfDay(new Date(2026, 11, 21)); // 21 Dicembre 2026
+        const todayStart = startOfDay(new Date());
         const monthStart = startOfMonth(currentMonth);
         const monthEnd = endOfMonth(currentMonth);
         const holidays = getHolidaysInInterval(monthStart, monthEnd);
@@ -774,14 +782,24 @@ export default function ShiftApprovalPage() {
 
         holidays.forEach(async (holiday) => {
             const hDay = startOfDay(holiday.date);
-            if (isBefore(hDay, AUTO_START_DATE) || hDay > maxHolidayDate) {
+            const dateStr = format(holiday.date, 'yyyy-MM-dd');
+            const docId = `festivita_${dateStr}`;
+
+            // Se è stata generata prematuramente una festività di oggi o futura (in attesa), la rimuoviamo
+            if (hDay >= todayStart) {
+                const prematureReq = (allRequests || []).find(r => r.id === docId && r.status === 'in_attesa');
+                if (prematureReq) {
+                    deleteDoc(doc(firestore, `app-users/${operatorId}/requests`, docId)).catch(() => {});
+                }
+                return;
+            }
+
+            if (isBefore(hDay, AUTO_START_DATE)) {
                 return;
             }
             if (empStartDate && isBefore(hDay, startOfDay(empStartDate))) {
                 return;
             }
-            const dateStr = format(holiday.date, 'yyyy-MM-dd');
-            const docId = `festivita_${dateStr}`;
 
             if (ensuredHolidaysRef.current.has(docId)) return;
             if (typeof window !== 'undefined' && localStorage.getItem(`deleted_${operatorId}_${docId}`) === 'true') {
@@ -843,7 +861,8 @@ export default function ShiftApprovalPage() {
     }, [firestore, operatorId, operator, requestsLoaded, currentMonth, allRequests]);
 
     // Auto-generazione richieste di assenza in sospeso per operatori con turni fissi assegnati (es. Lun-Ven)
-    // quando non hanno timbrato in un giorno lavorativo passato (dal 21/12/2026 in poi) senza malattia/ferie/permessi.
+    // SOLO dal 21/12/2026 in poi e SOLO dopo che il giorno è passato (il giorno successivo),
+    // se non risulta alcuna timbratura (inclusi turni senza pausa) né altra richiesta (ferie/malattia/permesso/festività).
     useEffect(() => {
         if (!firestore || !operatorId || !operator || !requestsLoaded || !shiftsLoaded || !currentMonth) return;
 
@@ -851,7 +870,7 @@ export default function ShiftApprovalPage() {
         if (operator.scheduleType === 'monthly' || operator.scheduleType === 'weekly') return;
         if (!operator.workSchedule || Object.keys(operator.workSchedule).length === 0) return;
 
-        const AUTO_START_DATE = startOfDay(new Date(2026, 11, 21)); // 21 Dicembre 2026 (da ieri in poi)
+        const AUTO_START_DATE = startOfDay(new Date(2026, 11, 21)); // 21 Dicembre 2026
         const todayStart = startOfDay(new Date());
         const monthStart = startOfMonth(currentMonth);
         const monthEnd = endOfMonth(currentMonth);
@@ -871,18 +890,26 @@ export default function ShiftApprovalPage() {
             const dateStr = format(day, 'yyyy-MM-dd');
             const docId = `assenza_${dateStr}`;
 
+            const hasShiftOnDay = (allShifts || []).some(s => {
+                if (s.status === 'rifiutato') return false;
+                return (s.events || []).some(ev => ev.status !== 'rifiutata' && ev.timestamp?.toDate && isSameDay(ev.timestamp.toDate(), day));
+            });
+            const hasRawClockingOnDay = rawClockingDates.has(dateStr);
+
+            if (hasShiftOnDay || hasRawClockingOnDay) {
+                // Se per errore era stata generata un'assenza automatica in attesa su un giorno con timbrature, la rimuoviamo
+                const falseAbsence = (allRequests || []).find(r => r.id === docId && r.status === 'in_attesa');
+                if (falseAbsence) {
+                    deleteDoc(doc(firestore, `app-users/${operatorId}/requests`, docId)).catch(() => {});
+                }
+                return;
+            }
+
             if (ensuredAbsencesRef.current.has(docId)) return;
             if (typeof window !== 'undefined' && localStorage.getItem(`deleted_${operatorId}_${docId}`) === 'true') {
                 ensuredAbsencesRef.current.add(docId);
                 return;
             }
-
-            const hasShiftOnDay = (allShifts || []).some(s => {
-                if (s.status === 'rifiutato') return false;
-                const firstTs = s.events?.[0]?.timestamp?.toDate ? s.events[0].timestamp.toDate() : null;
-                return firstTs ? isSameDay(firstTs, day) : false;
-            });
-            if (hasShiftOnDay) return;
 
             const hasRequestOnDay = (allRequests || []).some(r => {
                 if (r.id === docId) return true;
@@ -918,7 +945,7 @@ export default function ShiftApprovalPage() {
                 console.error('Errore generazione automatica richiesta assenza:', err);
             }
         });
-    }, [firestore, operatorId, operator, requestsLoaded, shiftsLoaded, currentMonth, allShifts, allRequests]);
+    }, [firestore, operatorId, operator, requestsLoaded, shiftsLoaded, currentMonth, allShifts, allRequests, rawClockingDates]);
 
     const { pendingShifts } = useMemo(() => {
         const pending = allShifts.filter(s => 
