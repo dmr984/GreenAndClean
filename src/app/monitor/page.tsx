@@ -328,8 +328,8 @@ export default function BossMonitorApp() {
         schedText = `${daySchedule.totalHours}h previste`;
       }
 
-      let refStartTime: string | null = daySchedule?.startTime || null;
-      let refEndTime: string | null = daySchedule?.endTime || null;
+      let refStartTime: string | null = (entry as any)?.manualReferenceStart || daySchedule?.startTime || null;
+      let refEndTime: string | null = (entry as any)?.manualReferenceEnd || (exit as any)?.manualReferenceEnd || daySchedule?.endTime || null;
 
       let pauseTime = '--';
       let pauseDetail: string | null = null;
@@ -385,15 +385,24 @@ export default function BossMonitorApp() {
         ordinaryHours = entry.approvedOrdinaryHours || 0;
         overtimeHours = entry.approvedOvertimeHours || 0;
         totalHours = ordinaryHours + overtimeHours;
+        if (entry && exit) {
+          const calc = calculateHours({ date: selectedDate, events: events as any }, daySchedule, Boolean((entry as any)?.ignoreContractualStart), op as any);
+          if (calc.calculationStart) {
+            refStartTime = format(calc.calculationStart, 'HH:mm');
+          }
+          if (calc.calculationEnd) {
+            refEndTime = format(calc.calculationEnd, 'HH:mm');
+          }
+        }
       } else if (entry && exit) {
-        const calc = calculateHours({ date: selectedDate, events: events as any }, daySchedule, false, op as any);
+        const calc = calculateHours({ date: selectedDate, events: events as any }, daySchedule, Boolean((entry as any)?.ignoreContractualStart), op as any);
         ordinaryHours = calc.ordinary;
         overtimeHours = calc.overtime;
         totalHours = ordinaryHours + overtimeHours;
-        if (calc.calculationStart && !refStartTime) {
+        if (calc.calculationStart && (!refStartTime || calc.hasManualReference)) {
           refStartTime = format(calc.calculationStart, 'HH:mm');
         }
-        if (calc.calculationEnd && !refEndTime) {
+        if (calc.calculationEnd && (!refEndTime || calc.hasManualReference)) {
           refEndTime = format(calc.calculationEnd, 'HH:mm');
         }
       }

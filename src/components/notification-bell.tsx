@@ -67,7 +67,17 @@ export function NotificationBell({ notificationCount: externalCount }: Notificat
         // 2. Richieste in attesa
         const qReqs = query(collection(firestore, `app-users/${op.id}/requests`), where('status', '==', 'in_attesa'));
         const uReqs = onSnapshot(qReqs, (snap) => {
-          countsMap[op.id].requests = snap.size;
+          const todayStart = new Date();
+          todayStart.setHours(0, 0, 0, 0);
+          const validCount = snap.docs.filter(d => {
+            const data = d.data() as any;
+            const reqDate = data.startDate?.toDate ? new Date(data.startDate.toDate()) : null;
+            if (reqDate) reqDate.setHours(0, 0, 0, 0);
+            if ((data.type === 'festivita' || d.id.startsWith('festivita_')) && reqDate && reqDate >= todayStart) return false;
+            if (d.id.startsWith('assenza_') && reqDate && reqDate >= todayStart) return false;
+            return true;
+          }).length;
+          countsMap[op.id].requests = validCount;
           updateState();
         }, () => {});
         unsubList.push(uReqs);

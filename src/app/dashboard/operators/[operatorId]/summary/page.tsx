@@ -101,12 +101,12 @@ type DayInfo = {
     shift: Shift | null;
 }
 
-const calculateShiftHours = (shift: Shift | null, operator: Operator | null): { ordinary: number, overtime: number, leave: number, workedMinutes: number, calculationStart: Date | null } => {
-    if (!shift || !operator?.workSchedule || !shift.startTime) return { ordinary: 0, overtime: 0, leave: 0, workedMinutes: 0, calculationStart: null };
+const calculateShiftHours = (shift: Shift | null, operator: Operator | null): { ordinary: number, overtime: number, leave: number, workedMinutes: number, calculationStart: Date | null, calculationEnd: Date | null } => {
+    if (!shift || !operator?.workSchedule || !shift.startTime) return { ordinary: 0, overtime: 0, leave: 0, workedMinutes: 0, calculationStart: null, calculationEnd: null };
     
     const clockInEvent = shift.events.find(e => e.type === 'entrata');
     const clockOutEvent = shift.events.find(e => e.type === 'uscita');
-    if (!clockInEvent || !clockOutEvent) return { ordinary: 0, overtime: 0, leave: 0, workedMinutes: 0, calculationStart: null };
+    if (!clockInEvent || !clockOutEvent) return { ordinary: 0, overtime: 0, leave: 0, workedMinutes: 0, calculationStart: null, calculationEnd: null };
 
     const clockInTime = clockInEvent.timestamp.toDate();
     const clockOutTime = clockOutEvent.timestamp.toDate();
@@ -117,29 +117,45 @@ const calculateShiftHours = (shift: Shift | null, operator: Operator | null): { 
     const contractualMinutes = contractualHours * 60;
     const contractualStartTimeStr = schedule?.startTime || '00:00';
     
-    const [contractualH, contractualM] = contractualStartTimeStr.split(':').map(Number);
-    const contractualStartDateTime = set(clockInTime, { hours: contractualH, minutes: contractualM, seconds: 0, milliseconds: 0 });
+    const rawManualStart = ((clockInEvent as any).manualReferenceStart || '').trim();
+    const rawManualEnd = (((clockInEvent as any).manualReferenceEnd || (clockOutEvent as any).manualReferenceEnd) || '').trim();
+    const hasManualStart = /^\d{1,2}:\d{2}$/.test(rawManualStart);
+    const hasManualEnd = /^\d{1,2}:\d{2}$/.test(rawManualEnd);
+    const hasManualRef = hasManualStart || hasManualEnd;
 
     let calculationStartTime = clockInTime;
-    const minutesLate = (clockInTime.getTime() - contractualStartDateTime.getTime()) / (1000 * 60);
-
-    if (minutesLate <= 15) { // Includes clocking in early, up to 15 mins late
-        calculationStartTime = contractualStartDateTime;
+    if (hasManualStart) {
+        const [mh, mm] = rawManualStart.split(':').map(Number);
+        calculationStartTime = set(clockInTime, { hours: mh, minutes: mm, seconds: 0, milliseconds: 0 });
     } else {
-        const minutes = clockInTime.getMinutes();
-        const roundedTime = set(clockInTime, { seconds: 0, milliseconds: 0 });
+        const [contractualH, contractualM] = contractualStartTimeStr.split(':').map(Number);
+        const contractualStartDateTime = set(clockInTime, { hours: contractualH, minutes: contractualM, seconds: 0, milliseconds: 0 });
+        const minutesLate = (clockInTime.getTime() - contractualStartDateTime.getTime()) / (1000 * 60);
 
-        if (minutes > 15 && minutes <= 45) {
-            roundedTime.setMinutes(30);
-        } else if (minutes > 45) {
-            roundedTime.setHours(roundedTime.getHours() + 1, 0);
-        } else { // minutes <= 15
-             roundedTime.setMinutes(0);
+        if (minutesLate <= 15) { // Includes clocking in early, up to 15 mins late
+            calculationStartTime = contractualStartDateTime;
+        } else {
+            const minutes = clockInTime.getMinutes();
+            const roundedTime = set(clockInTime, { seconds: 0, milliseconds: 0 });
+
+            if (minutes > 15 && minutes <= 45) {
+                roundedTime.setMinutes(30);
+            } else if (minutes > 45) {
+                roundedTime.setHours(roundedTime.getHours() + 1, 0);
+            } else { // minutes <= 15
+                 roundedTime.setMinutes(0);
+            }
+            calculationStartTime = roundedTime;
         }
-        calculationStartTime = roundedTime;
+    }
+
+    let calculationEndTime = clockOutTime;
+    if (hasManualEnd) {
+        const [eh, em] = rawManualEnd.split(':').map(Number);
+        calculationEndTime = set(clockOutTime, { hours: eh, minutes: em, seconds: 0, milliseconds: 0 });
     }
     
-    let totalMillis = clockOutTime.getTime() - calculationStartTime.getTime();
+    let totalMillis = calculationEndTime.getTime() - calculationStartTime.getTime();
     
     let breakDurationMillis = 0;
     let breakStartTs: Timestamp | null = null;
@@ -170,27 +186,29 @@ const calculateShiftHours = (shift: Shift | null, operator: Operator | null): { 
     if (shift.isOvertime) {
         return {
             ordinary: 0,
-            overtime: roundOvertimeHours(totalMinutesWorked),
+            overtime: hasManualRef ? Number((totalMinutesWorked / 60).toFixed(2)) : roundOvertimeHours(totalMinutesWorked),
             leave: 0,
             workedMinutes: totalMinutesWorked,
-            calculationStart: calculationStartTime
+            calculationStart: calculationStartTime,
+            calculationEnd: hasManualEnd ? calculationEndTime : null
         };
     }
     
     const ordinaryMinutes = Math.min(totalMinutesWorked, contractualMinutes);
-    const ordinaryHours = roundOrdinaryHours(ordinaryMinutes);
+    const ordinaryHours = hasManualRef ? Number((ordinaryMinutes / 60).toFixed(2)) : roundOrdinaryHours(ordinaryMinutes);
 
     const overtimeMinutes = totalMinutesWorked > contractualMinutes ? totalMinutesWorked - contractualMinutes : 0;
-    const overtimeHours = roundOvertimeHours(overtimeMinutes);
+    const overtimeHours = hasManualRef ? Number((overtimeMinutes / 60).toFixed(2)) : roundOvertimeHours(overtimeMinutes);
 
-    const leaveHours = contractualHours > ordinaryHours ? contractualHours - ordinaryHours : 0;
+    const leaveHours = contractualHours > ordinaryHours ? Number((contractualHours - ordinaryHours).toFixed(2)) : 0;
 
     return { 
         ordinary: ordinaryHours, 
         overtime: overtimeHours, 
         leave: leaveHours,
         workedMinutes: totalMinutesWorked,
-        calculationStart: calculationStartTime
+        calculationStart: calculationStartTime,
+        calculationEnd: hasManualEnd ? calculationEndTime : null
     };
 };
 
@@ -404,7 +422,7 @@ const DailySummaryContent = ({ operatorId, operator, initialDate, onMonthChange 
                         </ResponsiveDialogHeader>
                         
                         {selectedDay.shift ? (() => {
-                            const { ordinary, overtime, leave, workedMinutes, calculationStart } = calculateShiftHours(selectedDay.shift, operator);
+                            const { ordinary, overtime, leave, workedMinutes, calculationStart, calculationEnd } = calculateShiftHours(selectedDay.shift, operator);
                             const clockInEvent = selectedDay.shift.events.find(e => e.type === 'entrata');
                             const dayName = clockInEvent ? dayIndexToName[getDay(clockInEvent.timestamp.toDate())] : undefined;
                             const schedule = dayName && operator ? operator.workSchedule[dayName] : undefined;
@@ -453,17 +471,22 @@ const DailySummaryContent = ({ operatorId, operator, initialDate, onMonthChange 
                                                             isModified = true;
                                                         }
                                                   } else if (t.type === 'uscita') {
-                                                        const breakDuration = selectedDay.shift!.events.filter(ev => ev.type === 'pausa').reduce((acc, current) => {
-                                                            const finePausa = selectedDay.shift!.events.find(ep => ep.type === 'fine_pausa' && ep.timestamp.toMillis() > current.timestamp.toMillis());
-                                                            if (finePausa) return acc + (finePausa.timestamp.toMillis() - current.timestamp.toMillis());
-                                                            return acc;
-                                                        }, 0);
-                                                        if (calculationStart) {
-                                                            const totalCalculatedMinutes = (ordinary + overtime) * 60;
-                                                            const calculatedEndTime = new Date(calculationStart.getTime() + (totalCalculatedMinutes * 60000) + breakDuration);
-                                                            if (Math.abs(calculatedEndTime.getTime() - t.timestamp.toDate().getTime()) > 60000) {
-                                                                referenceTime = `(${format(calculatedEndTime, 'HH:mm')})`;
-                                                                isModified = true;
+                                                        if (calculationEnd) {
+                                                            referenceTime = `(${format(calculationEnd, 'HH:mm')})`;
+                                                            isModified = true;
+                                                        } else {
+                                                            const breakDuration = selectedDay.shift!.events.filter(ev => ev.type === 'pausa').reduce((acc, current) => {
+                                                                const finePausa = selectedDay.shift!.events.find(ep => ep.type === 'fine_pausa' && ep.timestamp.toMillis() > current.timestamp.toMillis());
+                                                                if (finePausa) return acc + (finePausa.timestamp.toMillis() - current.timestamp.toMillis());
+                                                                return acc;
+                                                            }, 0);
+                                                            if (calculationStart) {
+                                                                const totalCalculatedMinutes = (ordinary + overtime) * 60;
+                                                                const calculatedEndTime = new Date(calculationStart.getTime() + (totalCalculatedMinutes * 60000) + breakDuration);
+                                                                if (Math.abs(calculatedEndTime.getTime() - t.timestamp.toDate().getTime()) > 60000) {
+                                                                    referenceTime = `(${format(calculatedEndTime, 'HH:mm')})`;
+                                                                    isModified = true;
+                                                                }
                                                             }
                                                         }
                                                   }
@@ -1260,7 +1283,7 @@ const MonthlySummary = ({ operatorId, operator, onCleanMonth }: { operatorId: st
                          {shiftForDetail.startTime && <ResponsiveDialogDescription>Turno del {format(shiftForDetail.startTime.toDate(), 'PPP', { locale: it })}</ResponsiveDialogDescription>}
                     </ResponsiveDialogHeader>
                     {(() => {
-                        const { ordinary, overtime, workedMinutes, calculationStart } = calculateShiftHours(shiftForDetail, operator);
+                        const { ordinary, overtime, workedMinutes, calculationStart, calculationEnd } = calculateShiftHours(shiftForDetail, operator);
                         const contractualHours = (shiftForDetail.startTime && operator?.workSchedule[dayIndexToName[getDay(shiftForDetail.startTime.toDate())]]?.totalHours) || 0;
                         const formatMinutes = (minutes: number) => {
                             if (isNaN(minutes) || minutes < 0) return '00:00';
@@ -1300,17 +1323,22 @@ const MonthlySummary = ({ operatorId, operator, onCleanMonth }: { operatorId: st
                                                             isModified = true;
                                                         }
                                                   } else if (t.type === 'uscita') {
-                                                        const breakDuration = shiftForDetail!.events.filter(ev => ev.type === 'pausa').reduce((acc, current) => {
-                                                            const finePausa = shiftForDetail!.events.find(ep => ep.type === 'fine_pausa' && ep.timestamp.toMillis() > current.timestamp.toMillis());
-                                                            if (finePausa) return acc + (finePausa.timestamp.toMillis() - current.timestamp.toMillis());
-                                                            return acc;
-                                                        }, 0);
-                                                        if (calculationStart) {
-                                                            const totalCalculatedMinutes = (ordinary + overtime) * 60;
-                                                            const calculatedEndTime = new Date(calculationStart.getTime() + (totalCalculatedMinutes * 60000) + breakDuration);
-                                                            if (Math.abs(calculatedEndTime.getTime() - t.timestamp.toDate().getTime()) > 60000) {
-                                                                referenceTime = `(${format(calculatedEndTime, 'HH:mm')})`;
-                                                                isModified = true;
+                                                        if (calculationEnd) {
+                                                            referenceTime = `(${format(calculationEnd, 'HH:mm')})`;
+                                                            isModified = true;
+                                                        } else {
+                                                            const breakDuration = shiftForDetail!.events.filter(ev => ev.type === 'pausa').reduce((acc, current) => {
+                                                                const finePausa = shiftForDetail!.events.find(ep => ep.type === 'fine_pausa' && ep.timestamp.toMillis() > current.timestamp.toMillis());
+                                                                if (finePausa) return acc + (finePausa.timestamp.toMillis() - current.timestamp.toMillis());
+                                                                return acc;
+                                                            }, 0);
+                                                            if (calculationStart) {
+                                                                const totalCalculatedMinutes = (ordinary + overtime) * 60;
+                                                                const calculatedEndTime = new Date(calculationStart.getTime() + (totalCalculatedMinutes * 60000) + breakDuration);
+                                                                if (Math.abs(calculatedEndTime.getTime() - t.timestamp.toDate().getTime()) > 60000) {
+                                                                    referenceTime = `(${format(calculatedEndTime, 'HH:mm')})`;
+                                                                    isModified = true;
+                                                                }
                                                             }
                                                         }
                                                   }

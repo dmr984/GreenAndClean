@@ -103,6 +103,9 @@ type Timbratura = {
     rectificationStatus?: 'in_approvazione' | 'approvata' | 'rifiutata' | null;
     wasApprovedOnce?: boolean;
     isRectified?: boolean;
+    customReferenceStart?: string | null;
+    manualReferenceStart?: string | null;
+    manualReferenceEnd?: string | null;
 };
 
 type Shift = {
@@ -118,6 +121,8 @@ type Shift = {
     makeupOfDay?: string; // ISO date string 'YYYY-MM-DD'
     wasApprovedOnce?: boolean;
     isReapproval?: boolean;
+    manualReferenceStart?: string | null;
+    manualReferenceEnd?: string | null;
 };
 
 type StraordinarioEvent = {
@@ -130,6 +135,8 @@ type StraordinarioEvent = {
     suggestedTime?: string | null;
     rectificationStatus?: string | null;
     isRectified?: boolean;
+    manualReferenceStart?: string | null;
+    manualReferenceEnd?: string | null;
 };
 
 type StraordinarioShift = {
@@ -141,6 +148,8 @@ type StraordinarioShift = {
     isAuto?: boolean;
     wasApprovedOnce?: boolean;
     isReapproval?: boolean;
+    manualReferenceStart?: string | null;
+    manualReferenceEnd?: string | null;
 };
 
 type CombinedShiftHistoryItem = 
@@ -168,6 +177,9 @@ type ApprovalContext = {
     isOvertimeShift: boolean;
     ignoreContractualStart: boolean;
     makeupOfDay: string; // New field for makeup day
+    useManualReferenceTimes: boolean;
+    manualReferenceStart: string;
+    manualReferenceEnd: string;
     sendNotification?: boolean;
     customNotificationTitle?: string;
     customNotificationBody?: string;
@@ -267,7 +279,16 @@ export default function ShiftApprovalPage() {
     const [editShiftTimes, setEditShiftTimes] = useState({ entrata: '', uscita: '', pausa: '', fine_pausa: '' });
     const [editIgnoreContractual, setEditIgnoreContractual] = useState(false);
     const [editMakeupDay, setEditMakeupDay] = useState('');
-    const [editCustomReferenceStart, setEditCustomReferenceStart] = useState('');
+    const [editUseManualReference, setEditUseManualReference] = useState(false);
+    const [editManualReferenceStart, setEditManualReferenceStart] = useState('');
+    const [editManualReferenceEnd, setEditManualReferenceEnd] = useState('');
+    const [inlineManualRef, setInlineManualRef] = useState<{
+        shiftId: string;
+        isOvertime: boolean;
+        start: string;
+        end: string;
+    } | null>(null);
+    const [isSavingInlineManualRef, setIsSavingInlineManualRef] = useState(false);
     const [deletingTimbratura, setDeletingTimbratura] = useState<Timbratura | null>(null);
     const [isDeleteTimbraturaDialogOpen, setIsDeleteTimbraturaDialogOpen] = useState(false);
     const [shiftForBreak, setShiftForBreak] = useState<Shift | null>(null);
@@ -466,11 +487,14 @@ export default function ShiftApprovalPage() {
         const shiftDateStr = format(startTime.toDate(), 'yyyy-MM-dd');
         const isOnLeaveDay = leaveDays.has(shiftDateStr);
         const clockInEvent = events.find(e => e.type === 'entrata');
+        const clockOutEvent = events.find(e => e.type === 'uscita');
         const isOvertime = clockInEvent?.isOvertime ?? false;
         const ignoreContractualStart = clockInEvent?.ignoreContractualStart ?? false;
         const makeupOfDay = clockInEvent?.makeupOfDay;
+        const manualReferenceStart = clockInEvent?.manualReferenceStart ?? null;
+        const manualReferenceEnd = clockInEvent?.manualReferenceEnd ?? clockOutEvent?.manualReferenceEnd ?? null;
 
-        return { date: startTime.toDate(), events, status, workDuration, breakDuration, isOnLeaveDay, isOvertime, ignoreContractualStart, makeupOfDay };
+        return { date: startTime.toDate(), events, status, workDuration, breakDuration, isOnLeaveDay, isOvertime, ignoreContractualStart, makeupOfDay, manualReferenceStart, manualReferenceEnd };
     };
 
     const splitEventsIntoShifts = (events: Timbratura[]): Timbratura[][] => {
@@ -539,9 +563,6 @@ export default function ShiftApprovalPage() {
             
             const requestSnapshot = await getDocs(requestsQuery);
             const leaveDays = new Set<string>();
-            const reqsData = requestSnapshot.docs.map(d => ({ ...d.data() as Request, id: d.id }));
-            setAllRequests(reqsData);
-            setApprovedRequests(reqsData.filter(r => r.status === 'approvato'));
 
             requestSnapshot.forEach(doc => {
                 const req = doc.data();
@@ -739,6 +760,7 @@ export default function ShiftApprovalPage() {
         }, error => {
             console.error(error);
             toast({ title: 'Errore', description: 'Impossibile caricare le timbrature.', variant: 'destructive' });
+            setShiftsLoaded(true);
             setIsLoading(false);
         });
         
@@ -773,6 +795,17 @@ export default function ShiftApprovalPage() {
 
         const AUTO_START_DATE = startOfDay(new Date(2026, 11, 21)); // 21 Dicembre 2026
         const todayStart = startOfDay(new Date());
+
+        // Rimuovi silenziosamente eventuali festività automatiche premature (di oggi o future) presenti in Firestore su qualsiasi mese
+        (allRequests || []).forEach(r => {
+            if (r.status === 'in_attesa' && r.id.startsWith('festivita_')) {
+                const rDate = r.startDate?.toDate ? startOfDay(r.startDate.toDate()) : null;
+                if (rDate && rDate >= todayStart) {
+                    deleteDoc(doc(firestore, `app-users/${operatorId}/requests`, r.id)).catch(() => {});
+                }
+            }
+        });
+
         const monthStart = startOfMonth(currentMonth);
         const monthEnd = endOfMonth(currentMonth);
         const holidays = getHolidaysInInterval(monthStart, monthEnd);
@@ -785,12 +818,8 @@ export default function ShiftApprovalPage() {
             const dateStr = format(holiday.date, 'yyyy-MM-dd');
             const docId = `festivita_${dateStr}`;
 
-            // Se è stata generata prematuramente una festività di oggi o futura (in attesa), la rimuoviamo
+            // Non generare mai festività per oggi o giorni futuri (si approvano solo dopo che il giorno è passato)
             if (hDay >= todayStart) {
-                const prematureReq = (allRequests || []).find(r => r.id === docId && r.status === 'in_attesa');
-                if (prematureReq) {
-                    deleteDoc(doc(firestore, `app-users/${operatorId}/requests`, docId)).catch(() => {});
-                }
                 return;
             }
 
@@ -866,12 +895,50 @@ export default function ShiftApprovalPage() {
     useEffect(() => {
         if (!firestore || !operatorId || !operator || !requestsLoaded || !shiftsLoaded || !currentMonth) return;
 
-        // Escludi operatori con orario variabile (Monte Ore settimanale/mensile)
-        if (operator.scheduleType === 'monthly' || operator.scheduleType === 'weekly') return;
-        if (!operator.workSchedule || Object.keys(operator.workSchedule).length === 0) return;
-
         const AUTO_START_DATE = startOfDay(new Date(2026, 11, 21)); // 21 Dicembre 2026
         const todayStart = startOfDay(new Date());
+        const isMonteOre = operator.scheduleType === 'monthly' || operator.scheduleType === 'weekly';
+
+        // Rimuovi silenziosamente eventuali assenze automatiche errate/premature rimaste in Firestore
+        (allRequests || []).forEach(r => {
+            if (r.status !== 'in_attesa' || !r.id.startsWith('assenza_')) return;
+            const rDate = r.startDate?.toDate ? startOfDay(r.startDate.toDate()) : null;
+            if (!rDate) return;
+            const dStr = format(rDate, 'yyyy-MM-dd');
+            const daySched = getScheduleForDate(operator, rDate);
+            const hasShift = (allShifts || []).some(s =>
+                s.status !== 'rifiutato' &&
+                (s.events || []).some(ev => ev.status !== 'rifiutata' && ev.timestamp?.toDate && isSameDay(ev.timestamp.toDate(), rDate))
+            );
+            const hasOvertime = (overtimeShifts || []).some(s =>
+                s.status !== 'rifiutato' && s.date?.toDate && isSameDay(s.date.toDate(), rDate)
+            );
+            const hasOtherReq = (allRequests || []).some(other => {
+                if (other.id === r.id) return false;
+                const oStart = other.startDate?.toDate ? startOfDay(other.startDate.toDate()) : null;
+                const oEnd = other.endDate?.toDate ? endOfDay(other.endDate.toDate()) : (oStart ? endOfDay(oStart) : null);
+                if (!oStart || !oEnd) return false;
+                return rDate >= oStart && rDate <= oEnd;
+            });
+            const isInvalid =
+                isMonteOre ||
+                rDate >= todayStart ||
+                isPublicHoliday(rDate) ||
+                !daySched ||
+                (daySched.totalHours || 0) <= 0 ||
+                rawClockingDates.has(dStr) ||
+                hasShift ||
+                hasOvertime ||
+                hasOtherReq;
+            if (isInvalid) {
+                deleteDoc(doc(firestore, `app-users/${operatorId}/requests`, r.id)).catch(() => {});
+            }
+        });
+
+        // Escludi operatori con orario variabile (Monte Ore settimanale/mensile)
+        if (isMonteOre) return;
+        if (!operator.workSchedule || Object.keys(operator.workSchedule).length === 0) return;
+
         const monthStart = startOfMonth(currentMonth);
         const monthEnd = endOfMonth(currentMonth);
         const empStartDate = parseEmploymentStartDate((operator as any).employmentStartDate);
@@ -894,14 +961,12 @@ export default function ShiftApprovalPage() {
                 if (s.status === 'rifiutato') return false;
                 return (s.events || []).some(ev => ev.status !== 'rifiutata' && ev.timestamp?.toDate && isSameDay(ev.timestamp.toDate(), day));
             });
+            const hasOvertimeOnDay = (overtimeShifts || []).some(s =>
+                s.status !== 'rifiutato' && s.date?.toDate && isSameDay(s.date.toDate(), day)
+            );
             const hasRawClockingOnDay = rawClockingDates.has(dateStr);
 
-            if (hasShiftOnDay || hasRawClockingOnDay) {
-                // Se per errore era stata generata un'assenza automatica in attesa su un giorno con timbrature, la rimuoviamo
-                const falseAbsence = (allRequests || []).find(r => r.id === docId && r.status === 'in_attesa');
-                if (falseAbsence) {
-                    deleteDoc(doc(firestore, `app-users/${operatorId}/requests`, docId)).catch(() => {});
-                }
+            if (hasShiftOnDay || hasOvertimeOnDay || hasRawClockingOnDay) {
                 return;
             }
 
@@ -945,7 +1010,7 @@ export default function ShiftApprovalPage() {
                 console.error('Errore generazione automatica richiesta assenza:', err);
             }
         });
-    }, [firestore, operatorId, operator, requestsLoaded, shiftsLoaded, currentMonth, allShifts, allRequests, rawClockingDates]);
+    }, [firestore, operatorId, operator, requestsLoaded, shiftsLoaded, currentMonth, allShifts, overtimeShifts, allRequests, rawClockingDates]);
 
     const { pendingShifts } = useMemo(() => {
         const pending = allShifts.filter(s => 
@@ -962,14 +1027,56 @@ export default function ShiftApprovalPage() {
     }, [overtimeShifts]);
 
     const pendingRequests = useMemo(() => {
+        if (!requestsLoaded || !shiftsLoaded) return [];
+        const todayStart = startOfDay(new Date());
+        const isMonteOre = operator?.scheduleType === 'monthly' || operator?.scheduleType === 'weekly';
+
         return (allRequests || [])
-            .filter(r => r.status === 'in_attesa')
+            .filter(r => {
+                if (r.status !== 'in_attesa') return false;
+                const reqDate = r.startDate?.toDate ? startOfDay(r.startDate.toDate()) : null;
+
+                // Non mostrare mai festività di oggi o future (si approvano solo il giorno successivo)
+                if ((r.type === 'festivita' || r.id.startsWith('festivita_')) && reqDate && reqDate >= todayStart) {
+                    return false;
+                }
+
+                // Non mostrare mai assenze automatiche premature o su giorni con timbrature / altre richieste
+                if (r.id.startsWith('assenza_') && reqDate) {
+                    if (reqDate >= todayStart) return false;
+                    if (isMonteOre) return false;
+                    if (isPublicHoliday(reqDate)) return false;
+                    const sched = getScheduleForDate(operator, reqDate);
+                    if (!sched || (sched.totalHours || 0) <= 0) return false;
+                    const dateStr = format(reqDate, 'yyyy-MM-dd');
+                    if (rawClockingDates.has(dateStr)) return false;
+                    const hasShiftOnDay = (allShifts || []).some(s =>
+                        s.status !== 'rifiutato' &&
+                        (s.events || []).some(ev => ev.status !== 'rifiutata' && ev.timestamp?.toDate && isSameDay(ev.timestamp.toDate(), reqDate))
+                    );
+                    if (hasShiftOnDay) return false;
+                    const hasOvertimeOnDay = (overtimeShifts || []).some(s =>
+                        s.status !== 'rifiutato' && s.date?.toDate && isSameDay(s.date.toDate(), reqDate)
+                    );
+                    if (hasOvertimeOnDay) return false;
+                    const hasOtherRequestOnDay = (allRequests || []).some(other => {
+                        if (other.id === r.id) return false;
+                        const oStart = other.startDate?.toDate ? startOfDay(other.startDate.toDate()) : null;
+                        const oEnd = other.endDate?.toDate ? endOfDay(other.endDate.toDate()) : (oStart ? endOfDay(oStart) : null);
+                        if (!oStart || !oEnd) return false;
+                        return reqDate >= oStart && reqDate <= oEnd;
+                    });
+                    if (hasOtherRequestOnDay) return false;
+                }
+
+                return true;
+            })
             .sort((a, b) => {
                 const timeA = a.startDate?.toMillis ? a.startDate.toMillis() : (a.createdAt?.toMillis ? a.createdAt.toMillis() : 0);
                 const timeB = b.startDate?.toMillis ? b.startDate.toMillis() : (b.createdAt?.toMillis ? b.createdAt.toMillis() : 0);
                 return timeB - timeA;
             });
-    }, [allRequests]);
+    }, [allRequests, operator, requestsLoaded, shiftsLoaded, rawClockingDates, allShifts, overtimeShifts]);
 
     const requestCounts = useMemo(() => {
         const c = { all: pendingRequests.length, malattia: 0, ferie: 0, permesso: 0, assenza: 0, festivita: 0 };
@@ -1078,7 +1185,7 @@ export default function ShiftApprovalPage() {
         return [];
     }, []);
 
-    if (isLoading || !operator) return <div className="flex justify-center items-center h-96"><Loader2 className="h-8 w-8 animate-spin"/></div>;
+    if (isLoading || !requestsLoaded || !shiftsLoaded || !operator) return <div className="flex justify-center items-center h-96"><Loader2 className="h-8 w-8 animate-spin"/></div>;
     
     const handleConfirmApprove = () => {
         if (!approvalContext) return;
@@ -1543,8 +1650,10 @@ export default function ShiftApprovalPage() {
 const handleRegularShiftApproval = async (currentContext: ApprovalContext, shouldNotify: boolean = false) => {
     if (!currentContext || currentContext.isOvertimeShift || !firestore || !operator) return;
 
-    const { shift, ordinaryHours, overtimeHours, leaveHours, createLeaveRequest, createOvertimeRecovery, manualBreak, ignoreContractualStart, makeupOfDay } = currentContext;
+    const { shift, ordinaryHours, overtimeHours, leaveHours, createLeaveRequest, createOvertimeRecovery, manualBreak, ignoreContractualStart, makeupOfDay, useManualReferenceTimes, manualReferenceStart, manualReferenceEnd } = currentContext;
     const regularShift = shift as Shift;
+    const savedManualRefStart = useManualReferenceTimes && manualReferenceStart && /^\d{1,2}:\d{2}$/.test(manualReferenceStart.trim()) ? manualReferenceStart.trim() : null;
+    const savedManualRefEnd = useManualReferenceTimes && manualReferenceEnd && /^\d{1,2}:\d{2}$/.test(manualReferenceEnd.trim()) ? manualReferenceEnd.trim() : null;
 
     const validationError = validateShiftBeforeApproval(regularShift);
     if (validationError) {
@@ -1615,12 +1724,17 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
         }
         if (event.type === 'entrata') {
             updateData.ignoreContractualStart = ignoreContractualStart;
+            updateData.manualReferenceStart = savedManualRefStart;
+            updateData.manualReferenceEnd = savedManualRefEnd;
             if (makeupOfDay) {
                 updateData.makeupOfDay = makeupOfDay;
             } else {
                 // Ensure field is removed if empty
                 updateData.makeupOfDay = null;
             }
+        }
+        if (event.type === 'uscita') {
+            updateData.manualReferenceEnd = savedManualRefEnd;
         }
         batch.update(docRef, updateData);
     });
@@ -1943,8 +2057,13 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
         setEditIgnoreContractual(shift.ignoreContractualStart || false);
         setEditMakeupDay(shift.makeupOfDay || '');
         const clockInEvent = shift.events.find(e => e.type === 'entrata');
-        const defaultRefStart = (clockInEvent as any)?.customReferenceStart || getScheduleForDate(operator, shift.date)?.startTime || '';
-        setEditCustomReferenceStart(defaultRefStart);
+        const clockOutEvent = shift.events.find(e => e.type === 'uscita');
+        const existingManualStart = (clockInEvent as any)?.manualReferenceStart || '';
+        const existingManualEnd = (clockInEvent as any)?.manualReferenceEnd || (clockOutEvent as any)?.manualReferenceEnd || '';
+        const hasManualRef = Boolean(existingManualStart || existingManualEnd);
+        setEditUseManualReference(hasManualRef);
+        setEditManualReferenceStart(existingManualStart || times.entrata || '');
+        setEditManualReferenceEnd(existingManualEnd || times.uscita || '');
         setIsEditShiftOpen(true);
     };
 
@@ -2069,9 +2188,13 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                 suggestedTime: null,
                 wasApprovedOnce: wasPreviouslyApproved ? true : Boolean((existingEvent as any)?.wasApprovedOnce),
             };
-            if(type === 'entrata') {
+            if (type === 'entrata') {
                 updatePayload.ignoreContractualStart = editIgnoreContractual;
-                updatePayload.customReferenceStart = editCustomReferenceStart ? editCustomReferenceStart : null;
+                updatePayload.manualReferenceStart = (editUseManualReference && editManualReferenceStart.trim()) ? editManualReferenceStart.trim() : null;
+                updatePayload.manualReferenceEnd = (editUseManualReference && editManualReferenceEnd.trim()) ? editManualReferenceEnd.trim() : null;
+            }
+            if (type === 'uscita') {
+                updatePayload.manualReferenceEnd = (editUseManualReference && editManualReferenceEnd.trim()) ? editManualReferenceEnd.trim() : null;
             }
 
             if (newEventDetails && existingEvent) { 
@@ -2369,33 +2492,196 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
     };
 
 
+    const buildManualEventsForCalc = (
+        events: Timbratura[],
+        useManual: boolean,
+        manualStart?: string,
+        manualEnd?: string,
+        manualBreak?: ManualBreak,
+        shiftDate?: Date
+    ): Timbratura[] => {
+        const validStart = useManual && manualStart && /^\d{1,2}:\d{2}$/.test(manualStart.trim()) ? manualStart.trim() : null;
+        const validEnd = useManual && manualEnd && /^\d{1,2}:\d{2}$/.test(manualEnd.trim()) ? manualEnd.trim() : null;
+
+        const cloned: Timbratura[] = events.map(e => {
+            if (e.type === 'entrata') {
+                return { ...e, manualReferenceStart: validStart, manualReferenceEnd: validEnd };
+            }
+            if (e.type === 'uscita') {
+                return { ...e, manualReferenceEnd: validEnd };
+            }
+            return { ...e };
+        });
+
+        if (manualBreak && manualBreak.start && manualBreak.end && shiftDate) {
+            const createTimestamp = (time: string): Timestamp => {
+                const [h, m] = time.split(':').map(Number);
+                return Timestamp.fromDate(set(shiftDate, { hours: h, minutes: m, seconds: 0, milliseconds: 0 }));
+            };
+            cloned.push(
+                { id: 'manual-pausa', userId: operator?.id || '', type: 'pausa', timestamp: createTimestamp(manualBreak.start), status: 'sospesa', viewedByOperator: false },
+                { id: 'manual-fine-pausa', userId: operator?.id || '', type: 'fine_pausa', timestamp: createTimestamp(manualBreak.end), status: 'sospesa', viewedByOperator: false }
+            );
+        }
+
+        return cloned;
+    };
+
+    const getOvertimeEventsWithManualRef = (overtimeShift: StraordinarioShift): Timbratura[] => {
+        return overtimeShift.events.map(e => ({
+            ...e,
+            id: `${overtimeShift.id}-${e.type}`,
+            userId: operator?.id || '',
+            status: 'confermata' as const,
+            viewedByOperator: true,
+            suggestedTime: e.suggestedTime ?? undefined,
+            rectificationStatus: (e.rectificationStatus as Timbratura['rectificationStatus']) ?? null,
+            manualReferenceStart: e.type === 'entrata' ? (overtimeShift.manualReferenceStart || e.manualReferenceStart || null) : null,
+            manualReferenceEnd: (e.type === 'entrata' || e.type === 'uscita') ? (overtimeShift.manualReferenceEnd || e.manualReferenceEnd || null) : null,
+        }));
+    };
+
+    const handleSaveInlineManualRef = async (resetToAuto: boolean = false) => {
+        if (!firestore || !operator || !inlineManualRef) return;
+        setIsSavingInlineManualRef(true);
+        try {
+            const startVal = resetToAuto ? null : (inlineManualRef.start && /^\d{1,2}:\d{2}$/.test(inlineManualRef.start.trim()) ? inlineManualRef.start.trim() : null);
+            const endVal = resetToAuto ? null : (inlineManualRef.end && /^\d{1,2}:\d{2}$/.test(inlineManualRef.end.trim()) ? inlineManualRef.end.trim() : null);
+
+            if (!inlineManualRef.isOvertime && detailShift && detailShift.id === inlineManualRef.shiftId) {
+                const clockInEvent = detailShift.events.find(e => e.type === 'entrata');
+                const clockOutEvent = detailShift.events.find(e => e.type === 'uscita');
+                if (!clockInEvent) return;
+
+                const updatedEvents = detailShift.events.map(e => {
+                    if (e.type === 'entrata') {
+                        return { ...e, manualReferenceStart: startVal, manualReferenceEnd: endVal };
+                    }
+                    if (e.type === 'uscita') {
+                        return { ...e, manualReferenceEnd: endVal };
+                    }
+                    return e;
+                });
+
+                const dayToUseDate = clockInEvent.makeupOfDay ? parse(clockInEvent.makeupOfDay, 'yyyy-MM-dd', new Date()) : detailShift.date;
+                const schedule = getScheduleForDate(operator, dayToUseDate);
+                const recalc = calculateHours({ date: detailShift.date, events: updatedEvents }, schedule, detailShift.ignoreContractualStart, operator, true);
+
+                const batch = writeBatch(firestore);
+                const clockInRef = doc(firestore, `app-users/${operator.id}/timbrature`, clockInEvent.id);
+                const clockInPatch: Record<string, any> = {
+                    manualReferenceStart: startVal,
+                    manualReferenceEnd: endVal,
+                };
+                if (detailShift.status === 'confermato') {
+                    clockInPatch.approvedOrdinaryHours = recalc.ordinary;
+                    clockInPatch.approvedOvertimeHours = recalc.overtime;
+                }
+                batch.update(clockInRef, clockInPatch);
+
+                if (clockOutEvent) {
+                    const clockOutRef = doc(firestore, `app-users/${operator.id}/timbrature`, clockOutEvent.id);
+                    batch.update(clockOutRef, { manualReferenceEnd: endVal });
+                }
+
+                await batch.commit();
+
+                const finalEvents = updatedEvents.map(e =>
+                    e.type === 'entrata' && detailShift.status === 'confermato'
+                        ? { ...e, approvedOrdinaryHours: recalc.ordinary, approvedOvertimeHours: recalc.overtime }
+                        : e
+                );
+                const processed = processShift(finalEvents, new Set());
+                if (processed) {
+                    setDetailShift({ ...detailShift, ...processed, events: finalEvents });
+                }
+                toast({
+                    title: resetToAuto ? 'Orari di riferimento ripristinati' : 'Orari di riferimento manuali salvati',
+                    description: resetToAuto
+                        ? 'Ripristinato il calcolo automatico con regola :00 / :30.'
+                        : `Calcolo aggiornato (${startVal || 'auto'} → ${endVal || 'auto'}): ${recalc.ordinary}h ordinarie${recalc.overtime > 0 ? `, ${recalc.overtime}h straordinarie` : ''}.`,
+                });
+            } else if (inlineManualRef.isOvertime && detailOvertimeShift && detailOvertimeShift.id === inlineManualRef.shiftId) {
+                const updatedShift: StraordinarioShift = {
+                    ...detailOvertimeShift,
+                    manualReferenceStart: startVal,
+                    manualReferenceEnd: endVal,
+                };
+                const recalcOvertime = calculatePureOvertime(updatedShift, operator);
+                const shiftRef = doc(firestore, `app-users/${operator.id}/straordinari`, detailOvertimeShift.id);
+                const patch: Record<string, any> = {
+                    manualReferenceStart: startVal,
+                    manualReferenceEnd: endVal,
+                };
+                if (detailOvertimeShift.status === 'approvato') {
+                    patch.approvedHours = recalcOvertime;
+                    updatedShift.approvedHours = recalcOvertime;
+                }
+                await updateDoc(shiftRef, patch);
+                setDetailOvertimeShift(updatedShift);
+                toast({
+                    title: resetToAuto ? 'Orari di riferimento ripristinati' : 'Orari di riferimento manuali salvati',
+                    description: resetToAuto
+                        ? 'Ripristinato il calcolo automatico straordinario.'
+                        : `Straordinario ricalcolato (${startVal || 'auto'} → ${endVal || 'auto'}): ${recalcOvertime}h.`,
+                });
+            }
+            setInlineManualRef(null);
+        } catch (err) {
+            console.error('Errore salvataggio orari di riferimento manuali:', err);
+            toast({ title: 'Errore', description: 'Impossibile salvare gli orari di riferimento manuali.', variant: 'destructive' });
+        } finally {
+            setIsSavingInlineManualRef(false);
+        }
+    };
+
     const handleOpenApproveDialog = (shift: Shift | StraordinarioShift, isOvertimeShift: boolean, manualBreak?: ManualBreak, ignoreContractualStart: boolean = false) => {
         if (!operator) return;
     
         let ordinary = 0, overtime = 0, leave = 0;
         let makeupOfDay = '';
+        let useManualReferenceTimes = false;
+        let manualReferenceStart = '';
+        let manualReferenceEnd = '';
     
         if (isOvertimeShift) {
             const overtimeShift = shift as StraordinarioShift;
-            overtime = calculatePureOvertime(overtimeShift, operator, manualBreak);
+            const entryEv = overtimeShift.events.find(e => e.type === 'entrata');
+            const exitEv = overtimeShift.events.find(e => e.type === 'uscita');
+            const savedStart = overtimeShift.manualReferenceStart || entryEv?.manualReferenceStart || '';
+            const savedEnd = overtimeShift.manualReferenceEnd || entryEv?.manualReferenceEnd || exitEv?.manualReferenceEnd || '';
+            useManualReferenceTimes = Boolean(savedStart || savedEnd);
+            manualReferenceStart = savedStart || (entryEv ? format(entryEv.timestamp.toDate(), 'HH:mm') : '');
+            manualReferenceEnd = savedEnd || (exitEv ? format(exitEv.timestamp.toDate(), 'HH:mm') : '');
+            overtime = calculatePureOvertime({
+                ...overtimeShift,
+                manualReferenceStart: useManualReferenceTimes ? manualReferenceStart : null,
+                manualReferenceEnd: useManualReferenceTimes ? manualReferenceEnd : null,
+            }, operator, manualBreak);
         } else {
             const regularShift = shift as Shift;
             makeupOfDay = regularShift.makeupOfDay || '';
             const clockInEvent = regularShift.events.find(e => e.type === 'entrata');
+            const clockOutEvent = regularShift.events.find(e => e.type === 'uscita');
             const dayToUseDate = clockInEvent?.makeupOfDay ? parse(clockInEvent.makeupOfDay, 'yyyy-MM-dd', new Date()) : regularShift.date;
-            const dayToUse = dayIndexToName[getDayFns(dayToUseDate)];
-            const schedule = operator.workSchedule[dayToUse];
-            
-            let eventsForCalc = regularShift.events;
-            if (manualBreak) {
-                 const createTimestamp = (time: string): Timestamp => {
-                    const [h,m] = time.split(':').map(Number);
-                    return Timestamp.fromDate(set(regularShift.date, { hours: h, minutes: m }));
-                 }
-                 eventsForCalc.push({ type: 'pausa', timestamp: createTimestamp(manualBreak.start) } as Timbratura, { type: 'fine_pausa', timestamp: createTimestamp(manualBreak.end)} as Timbratura);
-            }
+            const schedule = getScheduleForDate(operator, dayToUseDate);
 
-            const hoursResult = calculateHours(regularShift, schedule, ignoreContractualStart, operator);
+            const savedStart = clockInEvent?.manualReferenceStart || '';
+            const savedEnd = clockInEvent?.manualReferenceEnd || clockOutEvent?.manualReferenceEnd || '';
+            useManualReferenceTimes = Boolean(savedStart || savedEnd);
+            manualReferenceStart = savedStart || (clockInEvent ? format(clockInEvent.timestamp.toDate(), 'HH:mm') : '');
+            manualReferenceEnd = savedEnd || (clockOutEvent ? format(clockOutEvent.timestamp.toDate(), 'HH:mm') : '');
+
+            const eventsForCalc = buildManualEventsForCalc(
+                regularShift.events,
+                useManualReferenceTimes,
+                manualReferenceStart,
+                manualReferenceEnd,
+                manualBreak,
+                regularShift.date
+            );
+
+            const hoursResult = calculateHours({ date: regularShift.date, events: eventsForCalc }, schedule, ignoreContractualStart, operator, true);
             ordinary = hoursResult.ordinary;
             overtime = hoursResult.overtime;
             leave = hoursResult.leave;
@@ -2420,33 +2706,75 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
             isOvertimeShift: isOvertimeShift,
             ignoreContractualStart: ignoreContractualStart,
             makeupOfDay: makeupOfDay,
+            useManualReferenceTimes: useManualReferenceTimes,
+            manualReferenceStart: manualReferenceStart,
+            manualReferenceEnd: manualReferenceEnd,
             isPreviouslyApproved: isPreviouslyApproved,
         });
         setIsApproveDialogOpen(true);
     };
 
+    const recalculateApprovalContext = (nextContext: NonNullable<ApprovalContext>): NonNullable<ApprovalContext> => {
+        if (!operator) return nextContext;
+        if (nextContext.isOvertimeShift) {
+            const overtimeShift = nextContext.shift as StraordinarioShift;
+            const overtime = calculatePureOvertime({
+                ...overtimeShift,
+                manualReferenceStart: nextContext.useManualReferenceTimes ? nextContext.manualReferenceStart : null,
+                manualReferenceEnd: nextContext.useManualReferenceTimes ? nextContext.manualReferenceEnd : null,
+            }, operator, nextContext.manualBreak);
+            return {
+                ...nextContext,
+                overtimeHours: String(overtime),
+            };
+        }
+
+        const regularShift = nextContext.shift as Shift;
+        const dayToUseDate = nextContext.makeupOfDay ? parse(nextContext.makeupOfDay, 'yyyy-MM-dd', new Date()) : regularShift.date;
+        const schedule = getScheduleForDate(operator, dayToUseDate);
+        const eventsForCalc = buildManualEventsForCalc(
+            regularShift.events,
+            nextContext.useManualReferenceTimes,
+            nextContext.manualReferenceStart,
+            nextContext.manualReferenceEnd,
+            nextContext.manualBreak,
+            regularShift.date
+        );
+        const hoursResult = calculateHours({ date: regularShift.date, events: eventsForCalc }, schedule, nextContext.ignoreContractualStart, operator, true);
+
+        return {
+            ...nextContext,
+            ordinaryHours: String(hoursResult.ordinary),
+            overtimeHours: String(hoursResult.overtime),
+            leaveHours: String(hoursResult.leave),
+        };
+    };
+
     const handleApprovalContextChange = (field: keyof NonNullable<ApprovalContext>, value: any) => {
         setApprovalContext(prev => {
             if (!prev) return null;
-            const newContext = { ...prev, [field]: value };
-            
-            if (field === 'ignoreContractualStart' || field === 'makeupOfDay') {
-                 if (!newContext.isOvertimeShift) {
-                    const regularShift = newContext.shift as Shift;
-                    
-                    const makeupDayString = field === 'makeupOfDay' ? value : newContext.makeupOfDay;
-                    const ignoreStart = field === 'ignoreContractualStart' ? value : newContext.ignoreContractualStart;
+            let newContext: NonNullable<ApprovalContext> = { ...prev, [field]: value };
 
-                    const dayToUseDate = makeupDayString ? parse(makeupDayString, 'yyyy-MM-dd', new Date()) : regularShift.date;
-                    const dayToUse = dayIndexToName[getDayFns(dayToUseDate)];
-                    const schedule = operator!.workSchedule[dayToUse];
-                    
-                    const hoursResult = calculateHours(regularShift, schedule, ignoreStart, operator!);
+            if (field === 'useManualReferenceTimes' && value === true) {
+                const events = prev.shift.events;
+                const entryEv = events.find(e => e.type === 'entrata');
+                const exitEv = events.find(e => e.type === 'uscita');
+                if (!newContext.manualReferenceStart && entryEv) {
+                    newContext.manualReferenceStart = format(entryEv.timestamp.toDate(), 'HH:mm');
+                }
+                if (!newContext.manualReferenceEnd && exitEv) {
+                    newContext.manualReferenceEnd = format(exitEv.timestamp.toDate(), 'HH:mm');
+                }
+            }
 
-                    newContext.ordinaryHours = String(hoursResult.ordinary);
-                    newContext.overtimeHours = String(hoursResult.overtime);
-                    newContext.leaveHours = String(hoursResult.leave);
-                 }
+            if (
+                field === 'ignoreContractualStart' ||
+                field === 'makeupOfDay' ||
+                field === 'useManualReferenceTimes' ||
+                field === 'manualReferenceStart' ||
+                field === 'manualReferenceEnd'
+            ) {
+                newContext = recalculateApprovalContext(newContext);
             }
             
             return newContext;
@@ -2949,10 +3277,24 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
             });
         } else { // approve
             const approvedOvertime = approvalContext ? parseHoursInput(approvalContext.overtimeHours) : 0;
-            const updateData: {status: 'approvato' | 'rifiutato', approvedHours?: number, wasApprovedOnce?: boolean} = {
+            const savedManualStart = approvalContext?.useManualReferenceTimes && approvalContext.manualReferenceStart?.trim()
+                ? approvalContext.manualReferenceStart.trim()
+                : null;
+            const savedManualEnd = approvalContext?.useManualReferenceTimes && approvalContext.manualReferenceEnd?.trim()
+                ? approvalContext.manualReferenceEnd.trim()
+                : null;
+            const updateData: {
+                status: 'approvato' | 'rifiutato';
+                approvedHours?: number;
+                wasApprovedOnce?: boolean;
+                manualReferenceStart?: string | null;
+                manualReferenceEnd?: string | null;
+            } = {
                 status: 'approvato',
                 approvedHours: approvedOvertime,
                 wasApprovedOnce: true,
+                manualReferenceStart: savedManualStart,
+                manualReferenceEnd: savedManualEnd,
             };
 
             await updateDoc(shiftRef, updateData);
@@ -2988,7 +3330,8 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
     };
     
     const calculateOvertimeShiftMinutes = (shift: StraordinarioShift, manualBreak?: ManualBreak) => {
-        let { workedMinutes } = calculateShiftDetails(shift.events as Timbratura[], undefined, true);
+        const eventsWithManual = getOvertimeEventsWithManualRef(shift);
+        let { workedMinutes } = calculateShiftDetails(eventsWithManual, undefined, true);
         return workedMinutes;
     };
     
@@ -3018,6 +3361,12 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
             times[e.type] = format(e.timestamp.toDate(), 'HH:mm');
         });
         setEditShiftTimes(times);
+        const existingManualStart = shift.manualReferenceStart || '';
+        const existingManualEnd = shift.manualReferenceEnd || '';
+        const hasManualRef = Boolean(existingManualStart || existingManualEnd);
+        setEditUseManualReference(hasManualRef);
+        setEditManualReferenceStart(existingManualStart || times.entrata || '');
+        setEditManualReferenceEnd(existingManualEnd || times.uscita || '');
         setIsEditOvertimeOpen(true);
     };
 
@@ -3057,11 +3406,22 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
         );
         
         const docRef = doc(firestore, `app-users/${operator.id}/straordinari`, editingOvertimeShift.id);
-        const updatePayload: { events: StraordinarioEvent[], status: StraordinarioShift['status'], isAuto?: boolean, wasApprovedOnce?: boolean } = { 
+        const savedManualStart = (editUseManualReference && editManualReferenceStart.trim()) ? editManualReferenceStart.trim() : null;
+        const savedManualEnd = (editUseManualReference && editManualReferenceEnd.trim()) ? editManualReferenceEnd.trim() : null;
+        const updatePayload: {
+            events: StraordinarioEvent[];
+            status: StraordinarioShift['status'];
+            isAuto?: boolean;
+            wasApprovedOnce?: boolean;
+            manualReferenceStart?: string | null;
+            manualReferenceEnd?: string | null;
+        } = { 
             events: newEvents,
             status: 'in_attesa_di_approvazione', // Always require re-approval after edit
             isAuto: false,
             wasApprovedOnce: wasPreviouslyApproved,
+            manualReferenceStart: savedManualStart,
+            manualReferenceEnd: savedManualEnd,
         };
         
         await updateDoc(docRef, updatePayload).then(() => {
@@ -3069,7 +3429,7 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
             setIsEditOvertimeOpen(false);
             setEditingOvertimeShift(null);
             
-            setDetailOvertimeShift(prev => prev ? ({ ...prev, events: newEvents, status: updatePayload.status, wasApprovedOnce: wasPreviouslyApproved, isReapproval: wasPreviouslyApproved } as any) : null);
+            setDetailOvertimeShift(prev => prev ? ({ ...prev, events: newEvents, status: updatePayload.status, manualReferenceStart: savedManualStart, manualReferenceEnd: savedManualEnd, wasApprovedOnce: wasPreviouslyApproved, isReapproval: wasPreviouslyApproved } as any) : null);
 
         }).catch(err => {
             toast({ title: 'Errore', description: 'Impossibile aggiornare il turno.', variant: 'destructive' });
@@ -4410,6 +4770,8 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                                                     const schedule = getScheduleForDate(operator, dayToUseDate);
                                                     
                                                     const { ordinary, overtime, leave, worked, calculationStart, calculationEnd } = calculateHours(regularShift, schedule, regularShift.ignoreContractualStart, operator);
+                                                    const hasManualStart = Boolean(clockInEvent?.manualReferenceStart);
+                                                    const hasManualEnd = Boolean(clockInEvent?.manualReferenceEnd || sortedEvents.find(ev => ev.type === 'uscita')?.manualReferenceEnd);
                                                     
                                                     effectiveDurationString = formatMinutes(worked);
 
@@ -4418,17 +4780,27 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                                                             {sortedEvents.map((e, idx) => {
                                                                 const originalTime = format(e.timestamp.toDate(), 'HH:mm');
                                                                 let referenceTime = '';
+                                                                let isManualRef = false;
                                                                 
                                                                 if (e.type === 'entrata' && calculationStart) {
                                                                     referenceTime = `(${format(calculationStart, 'HH:mm')})`;
+                                                                    isManualRef = hasManualStart;
                                                                 } else if (e.type === 'uscita' && calculationEnd) {
                                                                     referenceTime = `(${format(calculationEnd, 'HH:mm')})`;
+                                                                    isManualRef = hasManualEnd;
                                                                 }
                                                                 const typeFormatted = e.type.charAt(0).toUpperCase() + e.type.slice(1).replace('_', ' ');
 
                                                                 return (
                                                                     <span key={idx} className="inline-flex items-baseline gap-1">
-                                                                        <span>{typeFormatted}: <strong>{originalTime}</strong> {referenceTime}</span>
+                                                                        <span>
+                                                                            {typeFormatted}: <strong>{originalTime}</strong>{' '}
+                                                                            {referenceTime && (
+                                                                                <span className={cn(isManualRef && "text-indigo-600 dark:text-indigo-400 font-semibold")} title={isManualRef ? 'Orario di riferimento impostato manualmente (senza arrotondamenti :00/:30)' : undefined}>
+                                                                                    {referenceTime}
+                                                                                </span>
+                                                                            )}
+                                                                        </span>
                                                                         {(e.type === 'entrata' || e.type === 'uscita') && (e.isRectified || e.rectificationStatus === 'approvata' || e.originalTime) && (
                                                                             <span className="text-purple-600 dark:text-purple-400 font-semibold text-[10px] bg-purple-500/10 px-1 py-0.5 rounded">
                                                                                 Rettificata{e.originalTime ? ` (era ${e.originalTime})` : ''}
@@ -4476,25 +4848,36 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                                                     const sortedEvents = [...overtimeShift.events].sort((a, b) => a.timestamp.toMillis() - b.timestamp.toMillis());
 
                                                     const shiftDate = overtimeShift.date.toDate();
-                                                    const dayName = dayIndexToName[getDayFns(shiftDate)];
-                                                    const schedule = operator.workSchedule[dayName];
-                                                    const { calculationStart, calculationEnd } = calculateShiftDetails(overtimeShift.events as Timbratura[], schedule, false, operator);
+                                                    const schedule = getScheduleForDate(operator, shiftDate);
+                                                    const { calculationStart, calculationEnd } = calculateShiftDetails(getOvertimeEventsWithManualRef(overtimeShift), schedule, false, operator);
+                                                    const hasManualStart = Boolean(overtimeShift.manualReferenceStart);
+                                                    const hasManualEnd = Boolean(overtimeShift.manualReferenceEnd);
                                                     
                                                     timbratureNode = (
                                                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                                                             {sortedEvents.map((e, idx) => {
                                                                 const originalTime = format(e.timestamp.toDate(), 'HH:mm');
                                                                 let referenceTime = '';
+                                                                let isManualRef = false;
                                                                 if (e.type === 'entrata' && calculationStart) {
                                                                     referenceTime = `(${format(calculationStart, 'HH:mm')})`;
+                                                                    isManualRef = hasManualStart;
                                                                 } else if (e.type === 'uscita' && calculationEnd) {
                                                                     referenceTime = `(${format(calculationEnd, 'HH:mm')})`;
+                                                                    isManualRef = hasManualEnd;
                                                                 }
                                                                 const typeFormatted = e.type.charAt(0).toUpperCase() + e.type.slice(1).replace('_', ' ');
 
                                                                 return (
                                                                     <span key={idx} className="inline-flex items-baseline gap-1">
-                                                                        <span>{typeFormatted}: <strong>{originalTime}</strong> {referenceTime}</span>
+                                                                        <span>
+                                                                            {typeFormatted}: <strong>{originalTime}</strong>{' '}
+                                                                            {referenceTime && (
+                                                                                <span className={cn(isManualRef && "text-indigo-600 dark:text-indigo-400 font-semibold")} title={isManualRef ? 'Orario di riferimento impostato manualmente (senza arrotondamenti :00/:30)' : undefined}>
+                                                                                    {referenceTime}
+                                                                                </span>
+                                                                            )}
+                                                                        </span>
                                                                         {(e.type === 'entrata' || e.type === 'uscita') && (e.isRectified || e.rectificationStatus === 'approvata' || e.originalTime) && (
                                                                             <span className="text-purple-600 dark:text-purple-400 font-semibold text-[10px] bg-purple-500/10 px-1 py-0.5 rounded">
                                                                                 Rettificata{e.originalTime ? ` (era ${e.originalTime})` : ''}
@@ -5377,7 +5760,7 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                 </AlertDialogContent>
             </AlertDialog>
             
-             <ResponsiveDialog open={isDetailOpen} onOpenChange={setIsDetailOpen}>
+             <ResponsiveDialog open={isDetailOpen} onOpenChange={(open) => { setIsDetailOpen(open); if (!open) setInlineManualRef(null); }}>
                 <ResponsiveDialogContent className="sm:max-w-3xl">
                     <ResponsiveDialogHeader className="pb-2">
                         <div className="flex justify-between items-start">
@@ -5471,6 +5854,114 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                     })()}
 
                     <div className="overflow-x-auto mt-2 max-h-80 overflow-y-auto">
+                        {detailShift && (() => {
+                            const entryEv = detailShift.events.find(e => e.type === 'entrata');
+                            const exitEv = detailShift.events.find(e => e.type === 'uscita');
+                            const hasManual = Boolean(entryEv?.manualReferenceStart || entryEv?.manualReferenceEnd || exitEv?.manualReferenceEnd);
+                            const isEditingThis = inlineManualRef && !inlineManualRef.isOvertime && inlineManualRef.shiftId === detailShift.id;
+
+                            return (
+                                <div className="mb-2.5 rounded-lg border bg-indigo-50/50 dark:bg-indigo-950/20 border-indigo-200 dark:border-indigo-800/60 p-2.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex items-center gap-2 text-xs">
+                                            <Clock className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                                            <span className="font-semibold text-indigo-900 dark:text-indigo-200">
+                                                Orari di riferimento tra parentesi:
+                                            </span>
+                                            {hasManual ? (
+                                                <Badge variant="outline" className="text-[10px] bg-indigo-100 text-indigo-800 border-indigo-300 dark:bg-indigo-900/50 dark:text-indigo-200 font-bold">
+                                                    Manuale ({entryEv?.manualReferenceStart || 'auto'} → {entryEv?.manualReferenceEnd || exitEv?.manualReferenceEnd || 'auto'})
+                                                </Badge>
+                                            ) : (
+                                                <span className="text-muted-foreground">Automatico (regola :00 / :30)</span>
+                                            )}
+                                        </div>
+                                        {!isEditingThis && entryEv && exitEv && (
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                className="h-7 px-2.5 text-xs border-indigo-300 text-indigo-700 hover:bg-indigo-100 dark:text-indigo-300 dark:hover:bg-indigo-900/40"
+                                                onClick={() => setInlineManualRef({
+                                                    shiftId: detailShift.id,
+                                                    isOvertime: false,
+                                                    start: entryEv.manualReferenceStart || format(entryEv.timestamp.toDate(), 'HH:mm'),
+                                                    end: entryEv.manualReferenceEnd || exitEv.manualReferenceEnd || format(exitEv.timestamp.toDate(), 'HH:mm'),
+                                                })}
+                                            >
+                                                <Pencil className="h-3 w-3 mr-1" />
+                                                {hasManual ? 'Modifica Riferimenti' : 'Gestisci Manualmente'}
+                                            </Button>
+                                        )}
+                                    </div>
+                                    {isEditingThis && (
+                                        <div className="mt-2.5 pt-2.5 border-t border-indigo-200/70 dark:border-indigo-800/50 space-y-2.5">
+                                            <div className="grid grid-cols-2 gap-3">
+                                                <div className="space-y-1">
+                                                    <Label htmlFor="inline-ref-start" className="text-[11px] font-semibold">Riferimento Inizio (es. 14:16)</Label>
+                                                    <Input
+                                                        id="inline-ref-start"
+                                                        type="time"
+                                                        step="60"
+                                                        className="h-8 text-sm bg-background font-mono"
+                                                        value={inlineManualRef.start}
+                                                        onChange={(e) => setInlineManualRef(prev => prev ? { ...prev, start: e.target.value } : null)}
+                                                    />
+                                                </div>
+                                                <div className="space-y-1">
+                                                    <Label htmlFor="inline-ref-end" className="text-[11px] font-semibold">Riferimento Uscita (es. 16:16)</Label>
+                                                    <Input
+                                                        id="inline-ref-end"
+                                                        type="time"
+                                                        step="60"
+                                                        className="h-8 text-sm bg-background font-mono"
+                                                        value={inlineManualRef.end}
+                                                        onChange={(e) => setInlineManualRef(prev => prev ? { ...prev, end: e.target.value } : null)}
+                                                    />
+                                                </div>
+                                            </div>
+                                            <p className="text-[11px] text-muted-foreground">
+                                                Gli orari inseriti qui vengono usati esattamente al minuto per il calcolo delle ore, senza applicare arrotondamenti ai :00 o :30.
+                                            </p>
+                                            <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                                {hasManual && (
+                                                    <Button
+                                                        type="button"
+                                                        variant="ghost"
+                                                        size="sm"
+                                                        className="h-7 text-xs text-amber-700 hover:text-amber-800"
+                                                        disabled={isSavingInlineManualRef}
+                                                        onClick={() => handleSaveInlineManualRef(true)}
+                                                    >
+                                                        Ripristina Automatico
+                                                    </Button>
+                                                )}
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="sm"
+                                                    className="h-7 text-xs"
+                                                    disabled={isSavingInlineManualRef}
+                                                    onClick={() => setInlineManualRef(null)}
+                                                >
+                                                    Annulla
+                                                </Button>
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    className="h-7 text-xs bg-indigo-600 hover:bg-indigo-700 text-white"
+                                                    disabled={isSavingInlineManualRef}
+                                                    onClick={() => handleSaveInlineManualRef(false)}
+                                                >
+                                                    {isSavingInlineManualRef && <Loader2 className="h-3 w-3 animate-spin mr-1" />}
+                                                    Applica e Ricalcola
+                                                </Button>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            );
+                        })()}
                         <Table>
                             <TableHeader>
                                 <TableRow>
@@ -5486,24 +5977,42 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                                     if (!detailShift) return null;
                                     
                                     const displayEvents = [...detailShift.events].sort((a, b) => a.timestamp.toMillis() - b.timestamp.toMillis());
-                                    const { calculationStart, calculationEnd } = calculateHours(detailShift, getScheduleForDate(operator, detailShift.date), detailShift.ignoreContractualStart, operator);
+                                    const entryEvent = displayEvents.find(ev => ev.type === 'entrata');
+                                    const exitEvent = displayEvents.find(ev => ev.type === 'uscita');
+                                    const dayToUseDate = entryEvent?.makeupOfDay ? parse(entryEvent.makeupOfDay, 'yyyy-MM-dd', new Date()) : detailShift.date;
+                                    const { calculationStart, calculationEnd } = calculateHours(detailShift, getScheduleForDate(operator, dayToUseDate), detailShift.ignoreContractualStart, operator);
+                                    const hasManualStart = Boolean(entryEvent?.manualReferenceStart);
+                                    const hasManualEnd = Boolean(entryEvent?.manualReferenceEnd || exitEvent?.manualReferenceEnd);
 
                                     return displayEvents.map(t => {
                                         const originalTime = format(t.timestamp.toDate(), 'HH:mm:ss');
                                         let referenceTime = '';
+                                        let isManualRef = false;
 
                                         if (t.type === 'entrata' && calculationStart) {
                                             referenceTime = `(${format(calculationStart, 'HH:mm')})`;
+                                            isManualRef = hasManualStart;
                                         } else if (t.type === 'uscita' && calculationEnd) {
                                             referenceTime = `(${format(calculationEnd, 'HH:mm')})`;
+                                            isManualRef = hasManualEnd;
                                         }
                                         
                                         return (
                                         <TableRow key={t.id}>
                                             <TableCell className={cn("whitespace-nowrap", t.isAuto && "text-muted-foreground italic")}>
                                                <div className='flex flex-col'>
-                                                  <span className="flex items-center gap-1 font-mono">
-                                                     {t.status === 'sospesa' && t.suggestedTime && !t.originalTime ? '--:--:--' : originalTime} {referenceTime}
+                                                  <span className="flex items-center gap-1.5 font-mono">
+                                                     {t.status === 'sospesa' && t.suggestedTime && !t.originalTime ? '--:--:--' : originalTime}{' '}
+                                                     {referenceTime && (
+                                                         <span className={cn(isManualRef && "text-indigo-600 dark:text-indigo-400 font-bold")}>
+                                                             {referenceTime}
+                                                         </span>
+                                                     )}
+                                                     {isManualRef && (
+                                                         <Badge variant="outline" className="text-[9px] h-4 px-1 py-0 border-indigo-400 text-indigo-700 bg-indigo-50 dark:bg-indigo-950/30 dark:text-indigo-300 font-sans">
+                                                             Manuale
+                                                         </Badge>
+                                                     )}
                                                   </span>
                                                   {(t.status === 'sospesa' && t.suggestedTime) ? (
                                                       t.originalTime ? (
@@ -5599,7 +6108,7 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                 </ResponsiveDialogContent>
             </ResponsiveDialog>
             
-            <ResponsiveDialog open={isDetailOvertimeOpen} onOpenChange={setIsDetailOvertimeOpen}>
+            <ResponsiveDialog open={isDetailOvertimeOpen} onOpenChange={(open) => { setIsDetailOvertimeOpen(open); if (!open) setInlineManualRef(null); }}>
                 <ResponsiveDialogContent className="sm:max-w-3xl">
                     <ResponsiveDialogHeader>
                         <ResponsiveDialogTitle>Dettaglio Turno Straordinario per {operator.firstName}</ResponsiveDialogTitle>
@@ -5618,6 +6127,91 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                         </div>
                     )}
                     <div className="overflow-x-auto mt-2 max-h-80 overflow-y-auto">
+                        {detailOvertimeShift && (() => {
+                            const entryEv = detailOvertimeShift.events.find(e => e.type === 'entrata');
+                            const exitEv = detailOvertimeShift.events.find(e => e.type === 'uscita');
+                            const hasManual = Boolean(detailOvertimeShift.manualReferenceStart || detailOvertimeShift.manualReferenceEnd);
+                            const isEditingThis = inlineManualRef && inlineManualRef.isOvertime && inlineManualRef.shiftId === detailOvertimeShift.id;
+
+                            return (
+                                <div className="mb-2.5 rounded-lg border bg-indigo-50/50 dark:bg-indigo-950/20 border-indigo-200 dark:border-indigo-800/60 p-2.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex items-center gap-2 text-xs">
+                                            <Clock className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                                            <span className="font-semibold text-indigo-900 dark:text-indigo-200">
+                                                Orari di riferimento tra parentesi:
+                                            </span>
+                                            {hasManual ? (
+                                                <Badge variant="outline" className="text-[10px] bg-indigo-100 text-indigo-800 border-indigo-300 font-bold">
+                                                    Manuale ({detailOvertimeShift.manualReferenceStart || 'auto'} → {detailOvertimeShift.manualReferenceEnd || 'auto'})
+                                                </Badge>
+                                            ) : (
+                                                <span className="text-muted-foreground">Automatico (regola :00 / :30)</span>
+                                            )}
+                                        </div>
+                                        {!isEditingThis && entryEv && exitEv && (
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                className="h-7 px-2.5 text-xs border-indigo-300 text-indigo-700 hover:bg-indigo-100"
+                                                onClick={() => setInlineManualRef({
+                                                    shiftId: detailOvertimeShift.id,
+                                                    isOvertime: true,
+                                                    start: detailOvertimeShift.manualReferenceStart || format(entryEv.timestamp.toDate(), 'HH:mm'),
+                                                    end: detailOvertimeShift.manualReferenceEnd || format(exitEv.timestamp.toDate(), 'HH:mm'),
+                                                })}
+                                            >
+                                                <Pencil className="h-3 w-3 mr-1" />
+                                                {hasManual ? 'Modifica Riferimenti' : 'Gestisci Manualmente'}
+                                            </Button>
+                                        )}
+                                    </div>
+                                    {isEditingThis && (
+                                        <div className="mt-2.5 pt-2.5 border-t border-indigo-200/70 space-y-2.5">
+                                            <div className="grid grid-cols-2 gap-3">
+                                                <div className="space-y-1">
+                                                    <Label htmlFor="inline-ot-ref-start" className="text-[11px] font-semibold">Riferimento Inizio</Label>
+                                                    <Input
+                                                        id="inline-ot-ref-start"
+                                                        type="time"
+                                                        step="60"
+                                                        className="h-8 text-sm bg-background font-mono"
+                                                        value={inlineManualRef.start}
+                                                        onChange={(e) => setInlineManualRef(prev => prev ? { ...prev, start: e.target.value } : null)}
+                                                    />
+                                                </div>
+                                                <div className="space-y-1">
+                                                    <Label htmlFor="inline-ot-ref-end" className="text-[11px] font-semibold">Riferimento Uscita</Label>
+                                                    <Input
+                                                        id="inline-ot-ref-end"
+                                                        type="time"
+                                                        step="60"
+                                                        className="h-8 text-sm bg-background font-mono"
+                                                        value={inlineManualRef.end}
+                                                        onChange={(e) => setInlineManualRef(prev => prev ? { ...prev, end: e.target.value } : null)}
+                                                    />
+                                                </div>
+                                            </div>
+                                            <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                                {hasManual && (
+                                                    <Button type="button" variant="ghost" size="sm" className="h-7 text-xs text-amber-700" disabled={isSavingInlineManualRef} onClick={() => handleSaveInlineManualRef(true)}>
+                                                        Ripristina Automatico
+                                                    </Button>
+                                                )}
+                                                <Button type="button" variant="outline" size="sm" className="h-7 text-xs" disabled={isSavingInlineManualRef} onClick={() => setInlineManualRef(null)}>
+                                                    Annulla
+                                                </Button>
+                                                <Button type="button" size="sm" className="h-7 text-xs bg-indigo-600 hover:bg-indigo-700 text-white" disabled={isSavingInlineManualRef} onClick={() => handleSaveInlineManualRef(false)}>
+                                                    {isSavingInlineManualRef && <Loader2 className="h-3 w-3 animate-spin mr-1" />}
+                                                    Applica e Ricalcola
+                                                </Button>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            );
+                        })()}
                         <Table>
                             <TableHeader>
                                 <TableRow>
@@ -5628,21 +6222,33 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                             </TableHeader>
                             <TableBody>
                                 {detailOvertimeShift && operator && (() => {
-                                    const { calculationStart, calculationEnd } = calculateShiftDetails(detailOvertimeShift.events as Timbratura[], getScheduleForDate(operator, detailOvertimeShift.date.toDate()), false, operator);
+                                    const { calculationStart, calculationEnd } = calculateShiftDetails(getOvertimeEventsWithManualRef(detailOvertimeShift), getScheduleForDate(operator, detailOvertimeShift.date.toDate()), false, operator);
 
                                     return detailOvertimeShift.events.map((e, i) => {
                                         const originalTime = format(e.timestamp.toDate(), 'HH:mm:ss');
                                         let referenceTime = '';
+                                        let isManualRef = false;
 
                                         if (e.type === 'entrata' && calculationStart) {
                                             referenceTime = `(${format(calculationStart, 'HH:mm')})`;
+                                            isManualRef = Boolean(detailOvertimeShift.manualReferenceStart);
                                         } else if (e.type === 'uscita' && calculationEnd) {
                                             referenceTime = `(${format(calculationEnd, 'HH:mm')})`;
+                                            isManualRef = Boolean(detailOvertimeShift.manualReferenceEnd);
                                         }
 
                                         return (
                                             <TableRow key={i}>
-                                                <TableCell><span className='italic'>{`${originalTime} ${referenceTime}`.trim()}</span></TableCell>
+                                                <TableCell>
+                                                    <span className='italic font-mono'>
+                                                        {originalTime}{' '}
+                                                        {referenceTime && (
+                                                            <span className={cn(isManualRef && "text-indigo-600 dark:text-indigo-400 font-bold not-italic")}>
+                                                                {referenceTime}
+                                                            </span>
+                                                        )}
+                                                    </span>
+                                                </TableCell>
                                                 <TableCell className="capitalize">{e.type.replace('_', ' ')}</TableCell>
                                                 <TableCell className="whitespace-nowrap">
                                                 {e.latitude && e.longitude ? (
@@ -5745,13 +6351,43 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                                     <Input id="edit-makeup-day" type="date" value={editMakeupDay} onChange={e => setEditMakeupDay(e.target.value)} />
                                     <p className="text-xs text-muted-foreground">Lascia vuoto se non è un recupero.</p>
                                 </div>
-                                <div className="space-y-2">
-                                    <Label htmlFor="edit-custom-ref-start">Orario di Riferimento Inizio (Opzionale)</Label>
-                                    <Input id="edit-custom-ref-start" type="time" value={editCustomReferenceStart} onChange={e => setEditCustomReferenceStart(e.target.value)} />
-                                    <p className="text-xs text-muted-foreground">Orario contrattuale di riferimento per il calcolo delle ore (es: 14:30 o 15:00).</p>
-                                </div>
                             </>
                         )}
+                        <div className="rounded-lg border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/40 dark:bg-indigo-950/20 p-3 space-y-3">
+                            <div className="flex items-center justify-between gap-2">
+                                <div>
+                                    <Label htmlFor="edit-manual-ref-switch" className="text-sm font-semibold text-indigo-900 dark:text-indigo-200 cursor-pointer">
+                                        Orari di Riferimento Manuali (tra parentesi)
+                                    </Label>
+                                    <p className="text-[11px] text-muted-foreground">
+                                        Imposta entrata e uscita esatte al minuto senza la regola dei :00 / :30.
+                                    </p>
+                                </div>
+                                <Switch
+                                    id="edit-manual-ref-switch"
+                                    checked={editUseManualReference}
+                                    onCheckedChange={(checked) => {
+                                        setEditUseManualReference(checked);
+                                        if (checked) {
+                                            if (!editManualReferenceStart && editShiftTimes.entrata) setEditManualReferenceStart(editShiftTimes.entrata);
+                                            if (!editManualReferenceEnd && editShiftTimes.uscita) setEditManualReferenceEnd(editShiftTimes.uscita);
+                                        }
+                                    }}
+                                />
+                            </div>
+                            {editUseManualReference && (
+                                <div className="grid grid-cols-2 gap-3 pt-1">
+                                    <div className="space-y-1">
+                                        <Label htmlFor="edit-manual-ref-start" className="text-xs font-semibold">Riferimento Inizio (es. 14:16)</Label>
+                                        <Input id="edit-manual-ref-start" type="time" step="60" value={editManualReferenceStart} onChange={e => setEditManualReferenceStart(e.target.value)} className="bg-background font-mono" />
+                                    </div>
+                                    <div className="space-y-1">
+                                        <Label htmlFor="edit-manual-ref-end" className="text-xs font-semibold">Riferimento Uscita (es. 16:16)</Label>
+                                        <Input id="edit-manual-ref-end" type="time" step="60" value={editManualReferenceEnd} onChange={e => setEditManualReferenceEnd(e.target.value)} className="bg-background font-mono" />
+                                    </div>
+                                </div>
+                            )}
+                        </div>
                     </div>
                     <ResponsiveDialogFooter>
                         <Button variant="outline" onClick={() => { setIsEditShiftOpen(false); setIsEditOvertimeOpen(false); }}>Annulla</Button>
@@ -5942,6 +6578,186 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                                     </div>
                                 </div>
                             )}
+
+                            {/* Gestione Manuale Orari di Riferimento (tra parentesi) */}
+                            {(() => {
+                                const entryEv = approvalContext.shift.events.find(e => e.type === 'entrata');
+                                const exitEv = approvalContext.shift.events.find(e => e.type === 'uscita');
+                                const realStartStr = entryEv ? format(entryEv.timestamp.toDate(), 'HH:mm') : '--:--';
+                                const realEndStr = exitEv ? format(exitEv.timestamp.toDate(), 'HH:mm') : '--:--';
+
+                                let previewStartStr = '--:--';
+                                let previewEndStr = '--:--';
+                                let previewWorkedMin = 0;
+
+                                if (!approvalContext.isOvertimeShift) {
+                                    const regShift = approvalContext.shift as Shift;
+                                    const dayToUseDate = approvalContext.makeupOfDay ? parse(approvalContext.makeupOfDay, 'yyyy-MM-dd', new Date()) : regShift.date;
+                                    const sched = getScheduleForDate(operator, dayToUseDate);
+                                    const evs = buildManualEventsForCalc(
+                                        regShift.events,
+                                        approvalContext.useManualReferenceTimes,
+                                        approvalContext.manualReferenceStart,
+                                        approvalContext.manualReferenceEnd,
+                                        approvalContext.manualBreak,
+                                        regShift.date
+                                    );
+                                    const details = calculateShiftDetails(evs, sched, approvalContext.ignoreContractualStart, operator);
+                                    if (details.calculationStart) previewStartStr = format(details.calculationStart, 'HH:mm');
+                                    if (details.calculationEnd) previewEndStr = format(details.calculationEnd, 'HH:mm');
+                                    previewWorkedMin = details.workedMinutes;
+                                } else {
+                                    const otShift = approvalContext.shift as StraordinarioShift;
+                                    const evs = buildManualEventsForCalc(
+                                        getOvertimeEventsWithManualRef(otShift),
+                                        approvalContext.useManualReferenceTimes,
+                                        approvalContext.manualReferenceStart,
+                                        approvalContext.manualReferenceEnd,
+                                        approvalContext.manualBreak,
+                                        otShift.date.toDate()
+                                    );
+                                    const details = calculateShiftDetails(evs, getScheduleForDate(operator, otShift.date.toDate()), false, operator);
+                                    if (details.calculationStart) previewStartStr = format(details.calculationStart, 'HH:mm');
+                                    if (details.calculationEnd) previewEndStr = format(details.calculationEnd, 'HH:mm');
+                                    previewWorkedMin = details.workedMinutes;
+                                }
+
+                                return (
+                                    <div className="rounded-xl border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/50 dark:bg-indigo-950/20 p-4 space-y-3.5">
+                                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                            <div className="space-y-0.5">
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <Clock className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                                                    <Label htmlFor="approve-manual-ref-switch" className="text-sm sm:text-base font-bold text-indigo-950 dark:text-indigo-100 cursor-pointer">
+                                                        Gestione Manuale Orari di Riferimento (tra parentesi)
+                                                    </Label>
+                                                </div>
+                                                <p className="text-xs text-muted-foreground">
+                                                    Attiva per impostare manualmente entrata e/o uscita di riferimento (es. 14:16 → 16:16) e calcolare esattamente senza la regola dei :00 / :30.
+                                                </p>
+                                            </div>
+                                            <div className="flex items-center gap-2.5 shrink-0">
+                                                <span className={cn("text-xs font-semibold", approvalContext.useManualReferenceTimes ? "text-indigo-700 dark:text-indigo-300" : "text-muted-foreground")}>
+                                                    {approvalContext.useManualReferenceTimes ? 'Manuale attivo' : 'Automatico (:00/:30)'}
+                                                </span>
+                                                <Switch
+                                                    id="approve-manual-ref-switch"
+                                                    checked={approvalContext.useManualReferenceTimes}
+                                                    onCheckedChange={(checked) => handleApprovalContextChange('useManualReferenceTimes', checked)}
+                                                />
+                                            </div>
+                                        </div>
+
+                                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs bg-background/80 rounded-lg px-3 py-2 border">
+                                            <span>
+                                                Timbratura reale: <strong className="font-mono">{realStartStr} → {realEndStr}</strong>
+                                            </span>
+                                            <span className="text-muted-foreground hidden sm:inline">|</span>
+                                            <span>
+                                                Riferimento calcolo:{' '}
+                                                <strong className={cn("font-mono", approvalContext.useManualReferenceTimes ? "text-indigo-600 dark:text-indigo-400" : "text-foreground")}>
+                                                    ({previewStartStr}) → ({previewEndStr})
+                                                </strong>
+                                            </span>
+                                            <span className="text-muted-foreground hidden sm:inline">|</span>
+                                            <span>
+                                                Durata calcolata: <strong className="font-mono text-emerald-700 dark:text-emerald-400">{formatMinutes(previewWorkedMin)}</strong>
+                                            </span>
+                                        </div>
+
+                                        {approvalContext.useManualReferenceTimes && (
+                                            <div className="space-y-3 pt-1">
+                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                                                    <div className="space-y-1.5">
+                                                        <Label htmlFor="approve-manual-ref-start" className="text-xs sm:text-sm font-semibold">
+                                                            Orario di Riferimento Inizio (es. 14:16)
+                                                        </Label>
+                                                        <div className="flex gap-2">
+                                                            <Input
+                                                                id="approve-manual-ref-start"
+                                                                type="time"
+                                                                step="60"
+                                                                className="h-10 sm:h-11 text-base font-mono font-bold bg-background"
+                                                                value={approvalContext.manualReferenceStart}
+                                                                onChange={(e) => handleApprovalContextChange('manualReferenceStart', e.target.value)}
+                                                            />
+                                                            {approvalContext.manualReferenceStart && (
+                                                                <Button
+                                                                    type="button"
+                                                                    variant="outline"
+                                                                    size="sm"
+                                                                    className="h-10 sm:h-11 px-2.5 text-xs shrink-0"
+                                                                    title="Lascia vuoto per usare la regola automatica solo sull'entrata"
+                                                                    onClick={() => handleApprovalContextChange('manualReferenceStart', '')}
+                                                                >
+                                                                    Auto
+                                                                </Button>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                    <div className="space-y-1.5">
+                                                        <Label htmlFor="approve-manual-ref-end" className="text-xs sm:text-sm font-semibold">
+                                                            Orario di Riferimento Uscita (es. 16:16)
+                                                        </Label>
+                                                        <div className="flex gap-2">
+                                                            <Input
+                                                                id="approve-manual-ref-end"
+                                                                type="time"
+                                                                step="60"
+                                                                className="h-10 sm:h-11 text-base font-mono font-bold bg-background"
+                                                                value={approvalContext.manualReferenceEnd}
+                                                                onChange={(e) => handleApprovalContextChange('manualReferenceEnd', e.target.value)}
+                                                            />
+                                                            {approvalContext.manualReferenceEnd && (
+                                                                <Button
+                                                                    type="button"
+                                                                    variant="outline"
+                                                                    size="sm"
+                                                                    className="h-10 sm:h-11 px-2.5 text-xs shrink-0"
+                                                                    title="Lascia vuoto per usare la regola automatica solo sull'uscita"
+                                                                    onClick={() => handleApprovalContextChange('manualReferenceEnd', '')}
+                                                                >
+                                                                    Auto
+                                                                </Button>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <Button
+                                                        type="button"
+                                                        variant="outline"
+                                                        size="sm"
+                                                        className="h-8 text-xs border-indigo-300 text-indigo-700 hover:bg-indigo-100 dark:text-indigo-300"
+                                                        onClick={() => {
+                                                            setApprovalContext(prev => {
+                                                                if (!prev) return null;
+                                                                return recalculateApprovalContext({
+                                                                    ...prev,
+                                                                    useManualReferenceTimes: true,
+                                                                    manualReferenceStart: realStartStr !== '--:--' ? realStartStr : prev.manualReferenceStart,
+                                                                    manualReferenceEnd: realEndStr !== '--:--' ? realEndStr : prev.manualReferenceEnd,
+                                                                });
+                                                            });
+                                                        }}
+                                                    >
+                                                        Usa timbrature reali ({realStartStr} – {realEndStr})
+                                                    </Button>
+                                                    <Button
+                                                        type="button"
+                                                        variant="ghost"
+                                                        size="sm"
+                                                        className="h-8 text-xs text-muted-foreground"
+                                                        onClick={() => handleApprovalContextChange('useManualReferenceTimes', false)}
+                                                    >
+                                                        Ripristina regola automatica (:00 / :30)
+                                                    </Button>
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                );
+                            })()}
                             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
                                 {!approvalContext.isOvertimeShift && (
                                     <div className="space-y-1.5">
@@ -6333,7 +7149,7 @@ const handleRegularShiftApproval = async (currentContext: ApprovalContext, shoul
                         <div>
                             <h4 className="font-semibold mb-1">Calcolo Ore Ordinarie</h4>
                             <p className="text-muted-foreground">
-                                Il sistema arrotonda gli orari di entrata e uscita per calcolare le ore ordinarie, che scattano ogni mezz'ora. Nel dettaglio del turno, puoi vedere gli orari di riferimento usati per il calcolo tra parentesi.
+                                Di default il sistema arrotonda gli orari di entrata e uscita ai :00 o :30 per calcolare le ore ordinarie. Nel dettaglio del turno o durante l'approvazione puoi attivare la "Gestione Manuale Orari di Riferimento" per impostare entrata e uscita esatte al minuto (es. 14:16 → 16:16) senza applicare arrotondamenti.
                             </p>
                         </div>
                         <div>

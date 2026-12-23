@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useFirestore } from '@/firebase';
-import { collection, query, where, onSnapshot, Timestamp } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, Timestamp, deleteDoc, doc } from 'firebase/firestore';
 import { Loader2, Users, User, RefreshCw, FileText, Printer } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import Link from 'next/link';
@@ -113,9 +113,28 @@ export function AdminDashboard() {
             // --- Listener for Leave Requests ---
             const leavesQuery = query(collection(firestore, `app-users/${op.id}/requests`), where('status', '==', 'in_attesa'));
             const unsubLeaves = onSnapshot(leavesQuery, (leaveSnapshot) => {
+                const todayStart = startOfDay(new Date());
+                let validPendingCount = 0;
+                leaveSnapshot.docs.forEach(d => {
+                    const data = d.data() as any;
+                    const reqDate = data.startDate?.toDate ? startOfDay(data.startDate.toDate()) : null;
+                    const isPrematureHoliday = (data.type === 'festivita' || d.id.startsWith('festivita_')) && reqDate && reqDate >= todayStart;
+                    const isPrematureAbsence = d.id.startsWith('assenza_') && reqDate && reqDate >= todayStart;
+                    if (isPrematureHoliday) {
+                        if (d.id.startsWith('festivita_')) {
+                            deleteDoc(doc(firestore, `app-users/${op.id}/requests`, d.id)).catch(() => {});
+                        }
+                        return;
+                    }
+                    if (isPrematureAbsence) {
+                        deleteDoc(doc(firestore, `app-users/${op.id}/requests`, d.id)).catch(() => {});
+                        return;
+                    }
+                    validPendingCount++;
+                });
                 setPendingCounts(prev => ({
                     ...prev,
-                    [op.id]: { ...(prev[op.id] || {shifts: 0, leaves: 0, overtime: 0}), leaves: leaveSnapshot.size }
+                    [op.id]: { ...(prev[op.id] || {shifts: 0, leaves: 0, overtime: 0}), leaves: validPendingCount }
                 }));
             });
             unsubscribers.push(unsubLeaves);

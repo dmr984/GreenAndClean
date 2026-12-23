@@ -273,9 +273,19 @@ export default function ManageOperatorsPage() {
                 });
 
                 onSnapshot(leavesQuery, (leaveSnapshot) => {
+                     const todayStart = new Date();
+                     todayStart.setHours(0, 0, 0, 0);
+                     const validLeaves = leaveSnapshot.docs.filter(d => {
+                         const data = d.data() as any;
+                         const reqDate = data.startDate?.toDate ? new Date(data.startDate.toDate()) : null;
+                         if (reqDate) reqDate.setHours(0, 0, 0, 0);
+                         if ((data.type === 'festivita' || d.id.startsWith('festivita_')) && reqDate && reqDate >= todayStart) return false;
+                         if (d.id.startsWith('assenza_') && reqDate && reqDate >= todayStart) return false;
+                         return true;
+                     }).length;
                      setPendingCounts(prev => ({
                         ...prev,
-                        [op.id]: { ...(prev[op.id] || {shifts:0, leaves: 0}), leaves: leaveSnapshot.size }
+                        [op.id]: { ...(prev[op.id] || {shifts:0, leaves: 0}), leaves: validLeaves }
                     }));
                 });
             });

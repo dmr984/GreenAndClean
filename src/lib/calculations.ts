@@ -103,6 +103,9 @@ type Timbratura = {
     shiftId?: string;
     approvedOrdinaryHours?: number; // Manually approved hours
     approvedOvertimeHours?: number;  // Manually approved hours
+    customReferenceStart?: string | null;
+    manualReferenceStart?: string | null;
+    manualReferenceEnd?: string | null;
 };
 
 type Request = {
@@ -217,7 +220,11 @@ export const roundOvertimeHours = (minutes: number, halfHourTrigger: number = 25
 };
 
 export const calculatePureOvertime = (
-    shift: { events: { type: string, timestamp: Timestamp }[] },
+    shift: {
+        events: { type: string, timestamp: Timestamp, manualReferenceStart?: string | null, manualReferenceEnd?: string | null }[];
+        manualReferenceStart?: string | null;
+        manualReferenceEnd?: string | null;
+    },
     operator: Operator,
     manualBreak?: { start: string, end: string }
 ): number => {
@@ -230,14 +237,30 @@ export const calculatePureOvertime = (
     const clockOutTime = clockOutEvent.timestamp.toDate();
     const schedule = getScheduleForDate(operator, clockInTime);
 
+    const manualRefStart = (shift.manualReferenceStart || clockInEvent.manualReferenceStart || '').trim();
+    const manualRefEnd = (shift.manualReferenceEnd || clockInEvent.manualReferenceEnd || clockOutEvent.manualReferenceEnd || '').trim();
+    const hasManualRef = Boolean(
+        (manualRefStart && /^\d{1,2}:\d{2}$/.test(manualRefStart)) ||
+        (manualRefEnd && /^\d{1,2}:\d{2}$/.test(manualRefEnd))
+    );
+
     let referenceStartTime = clockInTime;
-    
-    if (schedule?.startTime) {
+    let referenceEndTime = clockOutTime;
+
+    if (manualRefStart && /^\d{1,2}:\d{2}$/.test(manualRefStart)) {
+        const [h, m] = manualRefStart.split(':').map(Number);
+        referenceStartTime = set(clockInTime, { hours: h, minutes: m, seconds: 0, milliseconds: 0 });
+    } else if (schedule?.startTime) {
         const [h, m] = schedule.startTime.split(':').map(Number);
         const contractualStart = set(clockInTime, { hours: h, minutes: m, seconds: 0, milliseconds: 0 });
         if (clockInTime < contractualStart) {
             referenceStartTime = contractualStart;
         }
+    }
+
+    if (manualRefEnd && /^\d{1,2}:\d{2}$/.test(manualRefEnd)) {
+        const [h, m] = manualRefEnd.split(':').map(Number);
+        referenceEndTime = set(clockOutTime, { hours: h, minutes: m, seconds: 0, milliseconds: 0 });
     }
     
     let breakDurationMillis = 0;
@@ -259,8 +282,12 @@ export const calculatePureOvertime = (
         }
     }
 
-    const effectiveMillis = clockOutTime.getTime() - referenceStartTime.getTime() - breakDurationMillis;
+    const effectiveMillis = referenceEndTime.getTime() - referenceStartTime.getTime() - breakDurationMillis;
     const effectiveMinutes = effectiveMillis > 0 ? Math.floor(effectiveMillis / (1000 * 60)) : 0;
+
+    if (hasManualRef) {
+        return Number((effectiveMinutes / 60).toFixed(2));
+    }
 
     return roundOvertimeHours(effectiveMinutes, operator.overtimeHalfHourTrigger, operator.overtimeHourTrigger);
 }
@@ -360,14 +387,18 @@ export const getReferenceTimes = (
     }
 
     if (!refStartTime) {
-        if (entry && entry.customReferenceStart) {
+        if (entry && entry.manualReferenceStart) {
+            refStartTime = entry.manualReferenceStart;
+        } else if (entry && entry.customReferenceStart) {
             refStartTime = entry.customReferenceStart;
         } else if (schedule?.startTime) {
             refStartTime = schedule.startTime;
         }
     }
 
-    if (schedule?.endTime) {
+    if (entry?.manualReferenceEnd || exit?.manualReferenceEnd) {
+        refEndTime = entry?.manualReferenceEnd || exit?.manualReferenceEnd;
+    } else if (schedule?.endTime) {
         refEndTime = schedule.endTime;
     } else if (refStartTime && schedule?.totalHours) {
         const [h, m] = refStartTime.split(':').map(Number);
@@ -386,24 +417,33 @@ export const calculateShiftDetails = (
     schedule: DailySchedule | undefined, 
     ignoreContractualStart: boolean = false, 
     operator?: Operator
-): { workedMinutes: number, calculationStart: Date | null, calculationEnd: Date | null, breakMinutes: number, contractualEndTime: Date | null, earlyOvertimeHours: number } => {
+): { workedMinutes: number, calculationStart: Date | null, calculationEnd: Date | null, breakMinutes: number, contractualEndTime: Date | null, earlyOvertimeHours: number, hasManualReference: boolean } => {
     const clockInEvent = events.find(e => e.type === 'entrata');
     const clockOutEvent = events.find(e => e.type === 'uscita');
 
-    if (!clockInEvent || !clockOutEvent) return { workedMinutes: 0, calculationStart: null, calculationEnd: null, breakMinutes: 0, contractualEndTime: null, earlyOvertimeHours: 0 };
+    if (!clockInEvent || !clockOutEvent) return { workedMinutes: 0, calculationStart: null, calculationEnd: null, breakMinutes: 0, contractualEndTime: null, earlyOvertimeHours: 0, hasManualReference: false };
 
     const clockInTime = clockInEvent.timestamp.toDate();
     let calculationStartTime = clockInTime;
+
+    const rawManualRefStart = ((clockInEvent as any).manualReferenceStart || '').trim();
+    const rawManualRefEnd = (((clockInEvent as any).manualReferenceEnd || (clockOutEvent as any).manualReferenceEnd) || '').trim();
+    const isValidTimeStr = (t: string) => /^\d{1,2}:\d{2}$/.test(t);
+    const hasManualStart = isValidTimeStr(rawManualRefStart);
+    const hasManualEnd = isValidTimeStr(rawManualRefEnd);
+    const hasManualReference = hasManualStart || hasManualEnd;
     
     // Check early morning entrance rules:
     // Before 05:30 -> 2 hours overtime
     // Before 06:30 (between 05:30 and 06:29) -> 1 hour overtime
     const clockInMinutesOfDay = clockInTime.getHours() * 60 + clockInTime.getMinutes();
     let earlyOvertimeHours = 0;
-    if (clockInMinutesOfDay < 5 * 60 + 30) { // before 05:30
-        earlyOvertimeHours = 2;
-    } else if (clockInMinutesOfDay < 6 * 60 + 30) { // before 06:30
-        earlyOvertimeHours = 1;
+    if (!hasManualStart) {
+        if (clockInMinutesOfDay < 5 * 60 + 30) { // before 05:30
+            earlyOvertimeHours = 2;
+        } else if (clockInMinutesOfDay < 6 * 60 + 30) { // before 06:30
+            earlyOvertimeHours = 1;
+        }
     }
 
     const effectiveSchedule = (operator && clockInTime) ? getScheduleForDate(operator, clockInTime) : schedule;
@@ -411,7 +451,11 @@ export const calculateShiftDetails = (
     const activeStartTime = customRefStart || effectiveSchedule?.startTime;
 
     // 1. Determine Calculation Start Time
-    if (earlyOvertimeHours > 0) {
+    if (hasManualStart) {
+        // Exact manual reference start time: bypasses tolerance, contractual start, and :00/:30 rounding
+        const [h, m] = rawManualRefStart.split(':').map(Number);
+        calculationStartTime = set(clockInTime, { hours: h, minutes: m, seconds: 0, milliseconds: 0 });
+    } else if (earlyOvertimeHours > 0) {
         if (activeStartTime && !ignoreContractualStart) {
             const [h, m] = activeStartTime.split(':').map(Number);
             calculationStartTime = set(clockInTime, { hours: h, minutes: m, seconds: 0, milliseconds: 0 });
@@ -477,19 +521,25 @@ export const calculateShiftDetails = (
         }
     }
 
-    const isMonteOre = operator?.scheduleType === 'monthly' || operator?.scheduleType === 'weekly';
-    const isOvertimeExit = isMonteOre ? false : (contractualEndTime ? clockOutTime > contractualEndTime : false);
-    
-    // Choose which triggers to use
-    const hTrigger = isOvertimeExit ? (operator?.overtimeHourTrigger ?? 45) : (operator?.ordinaryHourTrigger ?? 45);
-    const hhTrigger = isOvertimeExit ? (operator?.overtimeHalfHourTrigger ?? 25) : (operator?.ordinaryHalfHourTrigger ?? 25);
-
-    if (clockOutMinutes >= hTrigger) {
-        calculationEndTime.setHours(calculationEndTime.getHours() + 1, 0);
-    } else if (clockOutMinutes >= hhTrigger) {
-        calculationEndTime.setMinutes(30);
+    if (hasManualEnd) {
+        // Exact manual reference end time: bypasses :00/:30 rounding triggers
+        const [h, m] = rawManualRefEnd.split(':').map(Number);
+        calculationEndTime = set(clockOutTime, { hours: h, minutes: m, seconds: 0, milliseconds: 0 });
     } else {
-        calculationEndTime.setMinutes(0);
+        const isMonteOre = operator?.scheduleType === 'monthly' || operator?.scheduleType === 'weekly';
+        const isOvertimeExit = isMonteOre ? false : (contractualEndTime ? clockOutTime > contractualEndTime : false);
+        
+        // Choose which triggers to use
+        const hTrigger = isOvertimeExit ? (operator?.overtimeHourTrigger ?? 45) : (operator?.ordinaryHourTrigger ?? 45);
+        const hhTrigger = isOvertimeExit ? (operator?.overtimeHalfHourTrigger ?? 25) : (operator?.ordinaryHalfHourTrigger ?? 25);
+
+        if (clockOutMinutes >= hTrigger) {
+            calculationEndTime.setHours(calculationEndTime.getHours() + 1, 0);
+        } else if (clockOutMinutes >= hhTrigger) {
+            calculationEndTime.setMinutes(30);
+        } else {
+            calculationEndTime.setMinutes(0);
+        }
     }
 
     // 4. Calculate Break Duration
@@ -515,7 +565,8 @@ export const calculateShiftDetails = (
         calculationEnd: calculationEndTime,
         breakMinutes: Math.floor(breakDurationMillis / 60000),
         contractualEndTime: contractualEndTime,
-        earlyOvertimeHours
+        earlyOvertimeHours,
+        hasManualReference
     };
 };
 
@@ -523,17 +574,18 @@ export const calculateHours = (
     shift: { date?: Date, events?: Timbratura[] } | Timbratura[], 
     schedule: DailySchedule | undefined, 
     ignoreContractualStart: boolean = false, 
-    operator?: Operator
-): { ordinary: number, overtime: number, leave: number, worked: number, break: number, calculationStart: Date | null, calculationEnd: Date | null } => {
+    operator?: Operator,
+    ignoreApprovedOverride: boolean = false
+): { ordinary: number, overtime: number, leave: number, worked: number, break: number, calculationStart: Date | null, calculationEnd: Date | null, hasManualReference: boolean } => {
     const rawEvents: Timbratura[] = Array.isArray(shift) ? shift : (shift?.events || []);
     const clockInEvent = rawEvents.find(e => e.type === 'entrata');
     
     // Check if the shift was manually approved with specific hours
-    if (clockInEvent?.status === 'confermata' && typeof clockInEvent.approvedOrdinaryHours === 'number') {
+    if (!ignoreApprovedOverride && clockInEvent?.status === 'confermata' && typeof clockInEvent.approvedOrdinaryHours === 'number') {
         const approvedOrdinary = clockInEvent.approvedOrdinaryHours || 0;
         const approvedOvertime = clockInEvent.approvedOvertimeHours || 0;
         // Still calculate the real worked minutes for display
-        const { workedMinutes, breakMinutes, calculationStart, calculationEnd } = calculateShiftDetails(rawEvents, schedule, ignoreContractualStart, operator);
+        const { workedMinutes, breakMinutes, calculationStart, calculationEnd, hasManualReference } = calculateShiftDetails(rawEvents, schedule, ignoreContractualStart, operator);
         
         return {
             ordinary: approvedOrdinary,
@@ -543,10 +595,11 @@ export const calculateHours = (
             break: breakMinutes,
             calculationStart,
             calculationEnd,
+            hasManualReference,
         };
     }
 
-    const { workedMinutes, breakMinutes, calculationStart, calculationEnd, earlyOvertimeHours } = calculateShiftDetails(rawEvents, schedule, ignoreContractualStart, operator);
+    const { workedMinutes, breakMinutes, calculationStart, calculationEnd, earlyOvertimeHours, hasManualReference } = calculateShiftDetails(rawEvents, schedule, ignoreContractualStart, operator);
     
     const isMonteOre = operator?.scheduleType === 'monthly' || operator?.scheduleType === 'weekly';
     const contractualHours = (isMonteOre ? Infinity : schedule?.totalHours) || 0;
@@ -555,17 +608,25 @@ export const calculateHours = (
     const isWorkDay = isMakeupShift || contractualHours > 0;
     
     if (!isWorkDay && !isMonteOre) {
-        const overtime = roundOvertimeHours(workedMinutes, operator?.overtimeHalfHourTrigger, operator?.overtimeHourTrigger) + (earlyOvertimeHours || 0);
-        return { ordinary: 0, overtime, leave: 0, worked: workedMinutes, break: breakMinutes, calculationStart, calculationEnd };
+        const overtime = hasManualReference
+            ? Number((workedMinutes / 60).toFixed(2))
+            : roundOvertimeHours(workedMinutes, operator?.overtimeHalfHourTrigger, operator?.overtimeHourTrigger) + (earlyOvertimeHours || 0);
+        return { ordinary: 0, overtime, leave: 0, worked: workedMinutes, break: breakMinutes, calculationStart, calculationEnd, hasManualReference };
     }
 
     const ordinaryMinutes = Math.min(workedMinutes, contractualMinutes);
     const overtimeMinutes = Math.max(0, workedMinutes - contractualMinutes);
-    const ordinaryHours = roundOrdinaryHours(ordinaryMinutes); // Internally handles half-hour blocks based on exact workedMinutes
-    const overtimeHours = roundOvertimeHours(overtimeMinutes, operator?.overtimeHalfHourTrigger, operator?.overtimeHourTrigger) + (earlyOvertimeHours || 0);
+    const ordinaryHours = hasManualReference
+        ? Number((ordinaryMinutes / 60).toFixed(2))
+        : roundOrdinaryHours(ordinaryMinutes); // Internally handles half-hour blocks based on exact workedMinutes
+    const overtimeHours = hasManualReference
+        ? Number((overtimeMinutes / 60).toFixed(2))
+        : roundOvertimeHours(overtimeMinutes, operator?.overtimeHalfHourTrigger, operator?.overtimeHourTrigger) + (earlyOvertimeHours || 0);
     
     // Monthly/Weekly workers never accrue daily leave (Infinity check prevents it)
-    const leaveHours = (!isMonteOre && isWorkDay && ordinaryHours < contractualHours) ? contractualHours - ordinaryHours : 0;
+    const leaveHours = (!isMonteOre && isWorkDay && ordinaryHours < contractualHours)
+        ? Number((contractualHours - ordinaryHours).toFixed(2))
+        : 0;
 
     return { 
         ordinary: ordinaryHours, 
@@ -574,7 +635,8 @@ export const calculateHours = (
         worked: workedMinutes,
         break: breakMinutes,
         calculationStart,
-        calculationEnd
+        calculationEnd,
+        hasManualReference
     };
 };
 
@@ -588,10 +650,12 @@ export const processMonthlyData = (
         dailyNotes?: DailyNote[], 
         straordinari?: { 
             id: string; 
-            events: { type: 'entrata' | 'pausa' | 'fine_pausa' | 'uscita'; timestamp: Timestamp; }[]; 
+            events: { type: 'entrata' | 'pausa' | 'fine_pausa' | 'uscita'; timestamp: Timestamp; manualReferenceStart?: string | null; manualReferenceEnd?: string | null }[]; 
             status: 'in_corso' | 'in_attesa_di_approvazione' | 'approvato' | 'rifiutato'; 
             date: Timestamp; 
-            approvedHours?: number 
+            approvedHours?: number;
+            manualReferenceStart?: string | null;
+            manualReferenceEnd?: string | null;
         }[],
         employmentStartDate?: Date,
         overrides?: any
@@ -818,7 +882,21 @@ export const processMonthlyData = (
             detail.shift.overtimeHours += overtimeHours;
             detail.shift.events.push(...(straordinario.events as unknown as Timbratura[]));
             detail.shift.allShifts = detail.shift.allShifts || [];
-            detail.shift.allShifts.push({ events: straordinario.events as unknown as Timbratura[] });
+            detail.shift.allShifts.push({
+                events: straordinario.events as unknown as Timbratura[],
+                ...(straordinario.manualReferenceStart ? {
+                    calculationStart: (() => {
+                        const [h, m] = straordinario.manualReferenceStart.split(':').map(Number);
+                        return set(day, { hours: h, minutes: m, seconds: 0, milliseconds: 0 });
+                    })()
+                } : {}),
+                ...(straordinario.manualReferenceEnd ? {
+                    calculationEnd: (() => {
+                        const [h, m] = straordinario.manualReferenceEnd.split(':').map(Number);
+                        return set(day, { hours: h, minutes: m, seconds: 0, milliseconds: 0 });
+                    })()
+                } : {}),
+            });
         }
     });
 
